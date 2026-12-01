@@ -1,0 +1,190 @@
+import json
+import os
+
+import pytest
+
+from sayso.storage.config import (
+    Config, Site, default_config_path, load_config, save_config)
+
+
+def write(tmp_path, text, encoding="utf-8"):
+    path = tmp_path / "config.json"
+    path.write_text(text, encoding=encoding)
+    return path
+
+
+def site(**changes):
+    entry = {"id": "x", "names": ["x"], "url": "https://x.com", **changes}
+    return json.dumps({"sites": [entry]})
+
+
+def test_missing_file_creates_defaults(tmp_path):
+    path = tmp_path / "SaySo" / "config.json"
+    result = load_config(path)
+    assert result.config == Config() and result.warning is None
+    assert path.is_file()
+    assert load_config(path) == result
+
+
+def test_spec_defaults():
+    c = Config()
+    assert (c.hotkey, c.min_press_ms, c.audio_tail_ms, c.scroll_pixels) == (
+        "right_option", 250, 150, 500)
+    assert (c.agent_model, c.agent_effort, c.agent_max_tool_calls) == (
+        "claude-haiku-5-5", "low", 15)
+    assert (c.max_recording_s, c.speech_timeout_s, c.language) == (30, 2, "en-US")
+    assert (c.agent_command_timeout_s, c.agent_request_timeout_s) == (60, 15)
+    assert (c.app_front_timeout_s, c.app_quit_timeout_s) == (10, 5)
+    assert dict(c.aliases) == {"chrome": "Google Chrome"}
+    assert [(s.id, s.names, s.url) for s in c.sites] == [
+        ("youtube", ("youtube",), "https://www.youtube.com"),
+        ("gmail", ("gmail",), "https://mail.google.com"),
+        ("github", ("github",), "https://github.com")]
+
+
+def test_default_path():
+    assert default_config_path().parts[-4:] == (
+        "Library", "Application Support", "SaySo", "config.json")
+
+
+def test_config_cannot_be_changed_through_callers_objects():
+    aliases = {"code": "Visual Studio Code"}
+    config = Config(aliases=aliases)
+    aliases["code"] = "Terminal"
+    assert config.aliases["code"] == "Visual Studio Code"
+    with pytest.raises(TypeError):
+        config.aliases["code"] = "Terminal"
+
+
+def test_save_then_load_round_trips_unicode(tmp_path):
+    path = tmp_path / "config.json"
+    changed = Config(
+        scroll_pixels=250, aliases={"café \U0001f600": "メモ"},
+        sites=(Site("news", ("the news", "新聞"), "https://example.com/a?b=c"),))
+    save_config(changed, path)
+    assert load_config(path).config == changed
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_partial_file_fills_defaults(tmp_path, encoding):
+    path = write(tmp_path, '{"scroll_pixels": 100}', encoding)
+    result = load_config(path)
+    assert result.config == Config(scroll_pixels=100) and result.warning is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("{}", Config()),
+    ('{"min_press_ms": 0, "audio_tail_ms": 0}', Config(min_press_ms=0, audio_tail_ms=0)),
+    ('{"speech_timeout_s": 3}', Config(speech_timeout_s=3.0)),
+    ('{"aliases": {}, "sites": []}', Config(aliases={}, sites=())),
+])
+def test_unusual_but_valid_files(tmp_path, text, expected):
+    result = load_config(write(tmp_path, text))
+    assert result.config == expected and result.warning is None
+
+
+def test_unknown_key_warns_and_keeps_other_values(tmp_path):
+    path = write(tmp_path, '{"scroll_pixel": 100, "min_press_ms": 300}')
+    result = load_config(path)
+    assert result.config == Config(min_press_ms=300)
+    assert "scroll_pixel" in result.warning
+
+
+def test_huge_unknown_key_gives_short_warning(tmp_path):
+    path = write(tmp_path, json.dumps({"k" * 10_000: 1}))
+    assert len(load_config(path).warning) < 500
+
+
+@pytest.mark.parametrize("text", [
+    "", "   \n", "{not json", "[]", "null", '"text"', "42",
+    '{"scroll_pixels": 1,}', "{'scroll_pixels': 1}", '{"scroll_pixels": 1} extra',
+    '{"scroll_pixels": 1, "scroll_pixels": 2}',
+    '{"scroll_pixels": "500"}', '{"scroll_pixels": -1}', '{"scroll_pixels": 0}',
+    '{"scroll_pixels": true}', '{"scroll_pixels": 1.5}', '{"scroll_pixels": null}',
+    '{"min_press_ms": -1}',
+    '{"speech_timeout_s": NaN}', '{"speech_timeout_s": Infinity}',
+    '{"speech_timeout_s": 1e400}', '{"speech_timeout_s": 0}',
+    '{"speech_timeout_s": ' + "9" * 400 + "}",
+    '{"speech_timeout_s": ' + "9" * 5000 + "}",
+    '{"max_recording_s": 1e12}',
+    '{"hotkey": ""}', '{"hotkey": "  "}', '{"hotkey": 5}', '{"language": null}',
+    '{"hotkey": "\\ud800"}', '{"aliases": {"a": "\\udfff"}}',
+    '{"aliases": []}', '{"aliases": {"a": 1}}', '{"aliases": {"": "Notes"}}',
+    '{"aliases": {"a": " "}}', '{"min_press_ms": 300, "aliases": {"a": 1}}',
+    '{"sites": {}}', '{"sites": ["youtube"]}', '{"sites": [{}]}',
+    site(url="http://x.com"), site(url="https://"), site(url="HTTP://x.com"),
+    site(url="javascript:alert(1)"), site(url="file:///etc/passwd"),
+    site(url="https://x.com/a b"), site(url="https://x.com\nhttp://y.com"),
+    site(url="https://x.com\u0000"), site(url="https://[bad"),
+    site(url="https://x.com:notaport"), site(url="https://user:secret@x.com"),
+    site(url="https:///path"), site(url=None),
+    site(names=[]), site(names="x"), site(names=[""]), site(names=[1]),
+    site(id=""), site(id=3), site(extra=1),
+    json.dumps({"sites": [{"id": "x", "names": ["x"], "url": "https://x.com"}] * 2}),
+    "[" * 100_000,
+    '{"scroll_pixels": 100, "junk": "' + "a" * 2_000_000 + '"}',
+])
+def test_damaged_file_gives_defaults_and_is_not_overwritten(tmp_path, text):
+    path = write(tmp_path, text)
+    result = load_config(path)
+    assert result.config == Config() and result.warning
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_warning_does_not_repeat_file_values(tmp_path):
+    path = write(tmp_path, site(url="https://user:hunter2@x.com"))
+    assert "hunter2" not in load_config(path).warning
+
+
+@pytest.mark.parametrize("data", [b"\xff\xfe\x00", b"\x00\x01\x02", b'{"hotkey": "\xff"}'])
+def test_binary_or_non_utf8_file(tmp_path, data):
+    path = tmp_path / "config.json"
+    path.write_bytes(data)
+    result = load_config(path)
+    assert result.config == Config() and result.warning
+    assert path.read_bytes() == data
+
+
+def test_path_is_a_folder(tmp_path):
+    result = load_config(tmp_path)
+    assert result.config == Config() and result.warning
+
+
+def test_path_is_a_pipe_does_not_hang(tmp_path):
+    path = tmp_path / "config.json"
+    os.mkfifo(path)
+    result = load_config(path)
+    assert result.config == Config() and result.warning
+
+
+def test_broken_link_is_left_in_place(tmp_path):
+    path = tmp_path / "config.json"
+    path.symlink_to(tmp_path / "gone.json")
+    result = load_config(path)
+    assert result.config == Config() and result.warning
+    assert path.is_symlink() and not (tmp_path / "gone.json").exists()
+
+
+def test_save_through_a_link_keeps_the_link(tmp_path):
+    real = tmp_path / "real.json"
+    real.write_text("{}")
+    link = tmp_path / "config.json"
+    link.symlink_to(real)
+    save_config(Config(scroll_pixels=9), link)
+    assert link.is_symlink()
+    assert load_config(real).config.scroll_pixels == 9
+
+
+def test_unwritable_location_still_returns_defaults(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    result = load_config(blocker / "config.json")
+    assert result.config == Config() and result.warning
+
+
+def test_failed_save_keeps_old_file_and_leaves_no_temp_file(tmp_path):
+    path = write(tmp_path, '{"scroll_pixels": 100}')
+    with pytest.raises(ValueError):
+        save_config(Config(speech_timeout_s=float("nan")), path)
+    assert path.read_text() == '{"scroll_pixels": 100}'
+    assert list(tmp_path.iterdir()) == [path]

@@ -1,0 +1,240 @@
+"""Load and save config.json. The file never holds secrets.
+
+A file that cannot be trusted is never overwritten: defaults are used and the
+caller gets a warning to show. Warnings never repeat values from the file.
+"""
+
+import json
+import os
+import stat
+import tempfile
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from types import MappingProxyType
+from urllib.parse import urlsplit
+
+MAX_FILE_BYTES = 1_000_000
+MAX_NUMBER = 1_000_000
+MAX_NAMED_UNKNOWN_KEYS = 5
+MAX_KEY_CHARS = 40
+
+
+@dataclass(frozen=True)
+class Site:
+    id: str
+    names: tuple[str, ...]
+    url: str
+
+
+def _default_sites() -> tuple[Site, ...]:
+    urls = {
+        "youtube": "https://www.youtube.com",
+        "gmail": "https://mail.google.com",
+        "github": "https://github.com",
+    }
+    return tuple(Site(name, (name,), url) for name, url in urls.items())
+
+
+@dataclass(frozen=True)
+class Config:
+    hotkey: str = "right_option"
+    min_press_ms: int = 250
+    audio_tail_ms: int = 150
+    max_recording_s: float = 30.0
+    speech_timeout_s: float = 2.0
+    agent_model: str = "claude-haiku-5-5"
+    agent_effort: str = "low"
+    agent_max_tool_calls: int = 15
+    agent_command_timeout_s: float = 60.0
+    agent_request_timeout_s: float = 15.0
+    language: str = "en-US"
+    aliases: Mapping[str, str] = field(
+        default_factory=lambda: {"chrome": "Google Chrome"})
+    sites: tuple[Site, ...] = field(default_factory=_default_sites)
+    scroll_pixels: int = 500
+    app_front_timeout_s: float = 10.0
+    app_quit_timeout_s: float = 5.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "aliases", MappingProxyType(dict(self.aliases)))
+        object.__setattr__(self, "sites", tuple(self.sites))
+
+
+@dataclass(frozen=True)
+class LoadResult:
+    config: Config
+    warning: str | None = None
+
+
+def _text(value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("expected text")
+    value.encode("utf-8")  # rejects lone surrogates, which cannot be saved
+    return value
+
+
+def _whole_number(minimum: int) -> Callable[[object], int]:
+    def check(value: object) -> int:
+        # type() rather than isinstance(): true and false are not numbers here.
+        if type(value) is not int or not minimum <= value <= MAX_NUMBER:
+            raise ValueError("expected a whole number in range")
+        return value
+
+    return check
+
+
+def _seconds(value: object) -> float:
+    # The range comparison is False for NaN and safe for very large integers.
+    if type(value) not in (int, float) or not 0 < value <= MAX_NUMBER:
+        raise ValueError("expected a positive number")
+    return float(value)
+
+
+def _aliases(value: object) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise ValueError("expected an object")
+    return {_text(spoken): _text(app) for spoken, app in value.items()}
+
+
+def _https_url(value: object) -> str:
+    url = _text(value)
+    if not url.startswith("https://"):
+        raise ValueError("expected an https URL")
+    if any(char.isspace() or not char.isprintable() for char in url):
+        raise ValueError("URL has spaces or control characters")
+    parts = urlsplit(url)
+    parts.port  # raises ValueError for a port that is not a number
+    if not parts.hostname or parts.username is not None or parts.password is not None:
+        raise ValueError("URL needs a host and no user name or password")
+    return url
+
+
+def _site(value: object) -> Site:
+    if not isinstance(value, dict) or set(value) != {"id", "names", "url"}:
+        raise ValueError("a site needs exactly id, names and url")
+    names = value["names"]
+    if not isinstance(names, list) or not names:
+        raise ValueError("a site needs a list of names")
+    return Site(
+        _text(value["id"]),
+        tuple(_text(name) for name in names),
+        _https_url(value["url"]),
+    )
+
+
+def _sites(value: object) -> tuple[Site, ...]:
+    if not isinstance(value, list):
+        raise ValueError("expected a list")
+    sites = tuple(_site(item) for item in value)
+    if len({site.id for site in sites}) != len(sites):
+        raise ValueError("duplicate site id")
+    return sites
+
+
+VALIDATORS: Mapping[str, Callable[[object], object]] = MappingProxyType({
+    "hotkey": _text,
+    "min_press_ms": _whole_number(0),
+    "audio_tail_ms": _whole_number(0),
+    "max_recording_s": _seconds,
+    "speech_timeout_s": _seconds,
+    "agent_model": _text,
+    "agent_effort": _text,
+    "agent_max_tool_calls": _whole_number(1),
+    "agent_command_timeout_s": _seconds,
+    "agent_request_timeout_s": _seconds,
+    "language": _text,
+    "aliases": _aliases,
+    "sites": _sites,
+    "scroll_pixels": _whole_number(1),
+    "app_front_timeout_s": _seconds,
+    "app_quit_timeout_s": _seconds,
+})
+
+
+def default_config_path() -> Path:
+    return Path.home() / "Library" / "Application Support" / "SaySo" / "config.json"
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("a key appears twice")
+    return result
+
+
+def _defaults(problem: str) -> LoadResult:
+    return LoadResult(Config(), f"config.json: {problem}. Using default settings.")
+
+
+def _create_default_file(path: Path) -> LoadResult:
+    if path.is_symlink():
+        return _defaults("it is a link to a missing file")
+    try:
+        save_config(Config(), path)
+    except OSError as error:
+        return _defaults(f"could not create it ({type(error).__name__})")
+    return LoadResult(Config())
+
+
+def _parse(data: bytes) -> LoadResult:
+    try:
+        # utf-8-sig accepts the byte order mark some editors add.
+        raw = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
+    except (ValueError, RecursionError):
+        return _defaults("it is not valid JSON")
+    if not isinstance(raw, dict):
+        return _defaults("it must hold a JSON object")
+
+    values: dict[str, object] = {}
+    for item in fields(Config):
+        if item.name not in raw:
+            continue
+        try:
+            values[item.name] = VALIDATORS[item.name](raw[item.name])
+        except ValueError:
+            return _defaults(f"invalid value for '{item.name}'")
+
+    unknown = [key for key in raw if key not in VALIDATORS]
+    if not unknown:
+        return LoadResult(Config(**values))
+    named = ", ".join(
+        ascii(key[:MAX_KEY_CHARS]) for key in unknown[:MAX_NAMED_UNKNOWN_KEYS])
+    return LoadResult(Config(**values), f"config.json: ignored unknown settings: {named}")
+
+
+def load_config(path: Path) -> LoadResult:
+    """Never raises for a problem with the file."""
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return _defaults("it is not a regular file")
+        with path.open("rb") as file:
+            data = file.read(MAX_FILE_BYTES + 1)
+    except FileNotFoundError:
+        return _create_default_file(path)
+    except OSError as error:
+        return _defaults(f"could not read it ({type(error).__name__})")
+    if len(data) > MAX_FILE_BYTES:
+        return _defaults("it is too large")
+    return _parse(data)
+
+
+def save_config(config: Config, path: Path) -> None:
+    """Replace the file in one step, so a failure leaves the old file intact."""
+    data = {item.name: getattr(config, item.name) for item in fields(config)}
+    data["aliases"] = dict(config.aliases)
+    data["sites"] = [asdict(site) for site in config.sites]
+    text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+
+    target = path.resolve()  # write through a link instead of replacing it
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp_name = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)

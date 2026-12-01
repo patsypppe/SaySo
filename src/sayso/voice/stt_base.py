@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from typing import Protocol
 
+from sayso.voice.audio_base import AudioChunk
+
 InterimCallback = Callable[[str, str], None]  # (request_id, text)
 
 
@@ -19,7 +21,7 @@ class SpeechProvider(Protocol):
 
     def start(self, request_id: str) -> None: ...
 
-    def send(self, chunk: bytes) -> None: ...
+    def send(self, chunk: AudioChunk) -> None: ...
 
     def finish(self) -> str: ...
 

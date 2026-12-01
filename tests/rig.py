@@ -1,0 +1,61 @@
+"""A controller wired to fakes, shared by the controller tests."""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from sayso.controller import Controller
+from sayso.storage.config import Config
+from sayso.storage.eventlog import EventLog
+from sayso.voice.hotkey import HotkeySignal
+from tests.fakes import (
+    FakeAudioSource,
+    FakeClock,
+    FakeUi,
+    QueuedBackground,
+    RecordingProvider,
+)
+
+
+@dataclass(frozen=True)
+class Rig:
+    controller: Controller
+    clock: FakeClock
+    provider: RecordingProvider
+    audio: FakeAudioSource
+    ui: FakeUi
+    background: QueuedBackground
+    log_path: Path
+
+    def hold(self, seconds: float = 1.0) -> None:
+        """Press, speak for `seconds`, release."""
+        self.controller.on_signal(HotkeySignal.PRESS)
+        self.audio.emit()
+        self.clock.sleep(seconds)
+        self.controller.on_signal(HotkeySignal.RELEASE)
+
+
+def make_rig(
+    tmp_path: Path,
+    *,
+    config: Config | None = None,
+    provider: RecordingProvider | None = None,
+    audio: FakeAudioSource | None = None,
+) -> Rig:
+    clock = FakeClock()
+    the_provider = provider or RecordingProvider()
+    the_audio = audio or FakeAudioSource()
+    ui = FakeUi()
+    background = QueuedBackground()
+    log_path = tmp_path / "events.jsonl"
+    ids = iter(f"req{number}" for number in range(1, 1000))
+    controller = Controller(
+        clock=clock,
+        provider=the_provider,
+        audio=the_audio,
+        ui=ui,
+        log=EventLog(log_path, clock, wall=lambda: 0.0),
+        config=config or Config(),
+        background=background,
+        new_id=lambda: next(ids),
+    )
+    return Rig(controller, clock, the_provider, the_audio, ui, background, log_path)

@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import tempfile
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -19,6 +20,8 @@ MAX_FILE_BYTES = 1_000_000
 MAX_NUMBER = 1_000_000
 MAX_NAMED_UNKNOWN_KEYS = 5
 MAX_KEY_CHARS = 40
+# Invisible, but part of normal spelling in some languages.
+JOINERS = frozenset("\u200c\u200d")
 
 
 @dataclass(frozen=True)
@@ -69,11 +72,21 @@ class LoadResult:
     warning: str | None = None
 
 
+def _is_visible_or_space(char: str) -> bool:
+    return char.isprintable() or unicodedata.category(char) == "Zs"
+
+
 def _text(value: object) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError("expected text")
-    value.encode("utf-8")  # rejects lone surrogates, which cannot be saved
-    return value
+    """Text with the surrounding spaces removed and nothing hidden inside."""
+    if not isinstance(value, str):
+        raise ValueError("expected text")  # noqa: TRY004
+    text = value.strip()
+    visible = [char for char in text if char not in JOINERS]
+    # A hidden character would stop a name from ever matching, with no clue why.
+    # This also rejects lone surrogates, which cannot be saved.
+    if not visible or not all(map(_is_visible_or_space, visible)):
+        raise ValueError("expected text without hidden or control characters")
+    return text
 
 
 def _whole_number(minimum: int) -> Callable[[object], int]:
@@ -98,13 +111,18 @@ def _seconds(value: object) -> float:
 def _aliases(value: object) -> dict[str, str]:
     if not isinstance(value, dict):
         raise ValueError("expected an object")  # noqa: TRY004
-    return {_text(spoken): _text(app) for spoken, app in value.items()}
+    aliases = {_text(spoken): _text(app) for spoken, app in value.items()}
+    spoken_forms = {" ".join(spoken.split()).casefold() for spoken in aliases}
+    if len(spoken_forms) != len(value):
+        raise ValueError("two aliases differ only by case or spaces")
+    return aliases
 
 
 def _https_url(value: object) -> str:
-    url = _text(value)
-    if not url.startswith("https://"):
+    # A URL is opened unchanged, so it is checked as written, not trimmed.
+    if not isinstance(value, str) or not value.startswith("https://"):
         raise ValueError("expected an https URL")
+    url = value
     if any(char.isspace() or not char.isprintable() for char in url):
         raise ValueError("URL has spaces or control characters")
     parts = urlsplit(url)
@@ -229,11 +247,20 @@ def load_config(path: Path) -> LoadResult:
 
 
 def save_config(config: Config, path: Path) -> None:
-    """Replace the file in one step, so a failure leaves the old file intact."""
+    """Replace the file in one step, so a failure leaves the old file intact.
+
+    Raises ValueError, writing nothing, for settings that load would not accept.
+    """
     data = {item.name: getattr(config, item.name) for item in fields(config)}
     data["aliases"] = dict(config.aliases)
     data["sites"] = [asdict(site) for site in config.sites]
     text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    encoded = text.encode("utf-8")
+    if len(encoded) > MAX_FILE_BYTES:
+        raise ValueError("config.json would be too large")
+    problem = _parse(encoded).warning
+    if problem is not None:
+        raise ValueError(f"refusing to save invalid settings. {problem}")
 
     target = path.resolve()  # write through a link instead of replacing it
     target.parent.mkdir(parents=True, exist_ok=True)

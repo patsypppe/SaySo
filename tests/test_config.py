@@ -271,3 +271,82 @@ def test_no_permission_to_create_still_returns_defaults(tmp_path, monkeypatch):
     result = load_config(tmp_path / "config.json")
     assert result.config == Config()
     assert "could not create" in result.warning
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"min_press_ms": -5},
+        {"language": ""},
+        {"scroll_pixels": "500"},
+        {"aliases": {"a": ""}},
+        {"aliases": {"Chrome": "Google Chrome", "chrome ": "Safari"}},
+        {"sites": (Site("x", ("x",), "http://x.com"),)},
+    ],
+)
+def test_save_refuses_settings_that_load_would_reject(tmp_path, changes):
+    path = write(tmp_path, '{"scroll_pixels": 100}')
+    with pytest.raises(ValueError):
+        save_config(Config(**changes), path)
+    assert path.read_text() == '{"scroll_pixels": 100}'
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_spaces_around_text_are_removed(tmp_path):
+    text = json.dumps(
+        {
+            "language": "  de-DE \n",
+            "aliases": {" chrome ": "\tGoogle Chrome\u00a0"},
+            "sites": [{"id": " x ", "names": [" my site "], "url": "https://x.com"}],
+        }
+    )
+    result = load_config(write(tmp_path, text))
+    assert result.warning is None
+    assert result.config.language == "de-DE"
+    assert dict(result.config.aliases) == {"chrome": "Google Chrome"}
+    assert result.config.sites == (Site("x", ("my site",), "https://x.com"),)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\u200b",
+        "\u200d",
+        "\ufeff",
+        "\u200bchrome",
+        "chr\u00adome",
+        "chrome\u202e",
+        "chr\nome",
+        "chr\u0000ome",
+    ],
+)
+def test_invisible_or_control_characters_are_rejected(tmp_path, text):
+    path = write(tmp_path, json.dumps({"aliases": {text: "Google Chrome"}}))
+    result = load_config(path)
+    assert result.config == Config() and result.warning
+
+
+@pytest.mark.parametrize("text", ["\u0645\u06cc\u200c\u0631\u0648\u0645", "caf\u00e9"])
+def test_real_text_in_other_languages_is_accepted(tmp_path, text):
+    path = write(tmp_path, json.dumps({"aliases": {text: "Notes"}}))
+    assert dict(load_config(path).config.aliases) == {text: "Notes"}
+
+
+@pytest.mark.parametrize(
+    "aliases",
+    [
+        {"Chrome": "a", "chrome": "b"},
+        {"chrome": "a", "chrome ": "b"},
+        {"my  notes": "a", "my notes": "b"},
+    ],
+)
+def test_aliases_that_differ_only_by_case_or_spaces_are_rejected(tmp_path, aliases):
+    result = load_config(write(tmp_path, json.dumps({"aliases": aliases})))
+    assert result.config == Config() and result.warning
+
+
+def test_site_ids_that_differ_only_by_spaces_are_duplicates(tmp_path):
+    entry = {"names": ["x"], "url": "https://x.com"}
+    sites = [{"id": "x", **entry}, {"id": "x ", **entry}]
+    result = load_config(write(tmp_path, json.dumps({"sites": sites})))
+    assert result.config == Config() and result.warning

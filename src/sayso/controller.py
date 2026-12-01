@@ -26,6 +26,7 @@ MS_PER_SECOND = 1000.0
 NOTICE_NO_MICROPHONE = "No microphone available. Check the Microphone permission."
 NOTICE_SPEECH_UNAVAILABLE = "Speech recognition is not available right now."
 NOTICE_MICROPHONE_LOST = "The microphone stopped. Nothing was done."
+NOTICE_INTERNAL_ERROR = "Something went wrong. Nothing was done."
 NOTICE_HEARD_NOTHING = "Heard nothing. Nothing was done."
 
 
@@ -151,6 +152,12 @@ class Controller:
         with self._lock:
             if request_id == self._request_id and self._state is State.LISTENING:
                 self._cancel("audio_failed", NOTICE_MICROPHONE_LOST)
+
+    def on_internal_error(self) -> None:
+        """Something unexpected failed. Log it (no details) and return to idle."""
+        with self._lock:
+            self._log.log(self._request_id, "worker_error")
+            self._cancel("internal_error", NOTICE_INTERNAL_ERROR)
 
     def _press(self) -> None:
         if self._state is not State.IDLE:

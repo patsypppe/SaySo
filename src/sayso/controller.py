@@ -20,11 +20,12 @@ from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
 from sayso.voice.audio_base import AudioChunk, AudioError, AudioSource
 from sayso.voice.hotkey import HotkeySignal
-from sayso.voice.stt_base import SpeechError, SpeechProvider
+from sayso.voice.stt_base import SpeechError, SpeechProvider, SpeechTimeout
 
 MS_PER_SECOND = 1000.0
 NOTICE_NO_MICROPHONE = "No microphone available. Check the Microphone permission."
 NOTICE_SPEECH_UNAVAILABLE = "Speech recognition is not available right now."
+NOTICE_HEARD_NOTHING = "Heard nothing. Nothing was done."
 
 
 class State(StrEnum):
@@ -55,6 +56,13 @@ def _default_id() -> str:
     return secrets.token_hex(6)
 
 
+@dataclass(frozen=True)
+class _Outcome:
+    status: str  # a short code for the log: heard, empty, timeout, speech_error, internal_error
+    text: str = ""
+    notice: str = ""
+
+
 class Controller:
     def __init__(
         self,
@@ -81,6 +89,8 @@ class Controller:
         self._request_id: str | None = None
         self._pressed_at = 0.0
         self._heard_audio = False
+        self._released_at: float | None = None
+        self._chunks = 0
         provider.on_interim = self.on_interim
 
     @property
@@ -97,6 +107,30 @@ class Controller:
             elif self._state is not State.IDLE:
                 self._cancel("cancel_signal")
 
+    def tick(self) -> None:
+        """Call about every 50 ms from a worker thread: tail, recording limit, speech timeout."""
+        with self._lock:
+            request_id = self._request_id
+            if request_id is None:
+                return
+            if self._state is State.LISTENING:
+                self._tick_listening(request_id)
+            elif self._elapsed_ms(self._released_at) >= self._config.speech_timeout_s * MS_PER_SECOND:
+                self._cancel("speech_timeout", NOTICE_HEARD_NOTHING)
+
+    def _tick_listening(self, request_id: str) -> None:
+        if self._released_at is None:
+            if self._elapsed_ms(self._pressed_at) >= self._config.max_recording_s * MS_PER_SECOND:
+                limit = f"{self._config.max_recording_s:g}"
+                self._cancel("recording_limit", f"Stopped after {limit} seconds. Nothing was done.")
+        elif self._elapsed_ms(self._released_at) >= self._config.audio_tail_ms:
+            self._start_finalizing(request_id)
+
+    def _elapsed_ms(self, since: float | None) -> int:
+        if since is None:
+            return 0
+        return round((self._clock.monotonic() - since) * MS_PER_SECOND)
+
     def on_interim(self, request_id: str, text: str) -> None:
         with self._lock:
             if request_id != self._request_id or self._state is State.IDLE:
@@ -111,6 +145,8 @@ class Controller:
         self._state = State.LISTENING
         self._pressed_at = self._clock.monotonic()
         self._heard_audio = False
+        self._released_at = None
+        self._chunks = 0
         self._log.log(request_id, "press")
         self._ui.show(UiUpdate(request_id, State.LISTENING, "state"))
         try:
@@ -126,43 +162,84 @@ class Controller:
 
     def _release(self) -> None:
         request_id = self._request_id
-        if self._state is not State.LISTENING or request_id is None:
+        if self._state is not State.LISTENING or request_id is None or self._released_at is not None:
             return
-        held_ms = (self._clock.monotonic() - self._pressed_at) * MS_PER_SECOND
+        held_ms = self._elapsed_ms(self._pressed_at)
         if held_ms < self._config.min_press_ms:
             self._cancel("short_press")
             return
-        self._audio.stop()
+        self._released_at = self._clock.monotonic()
+        self._log.log(request_id, "release", duration_ms=held_ms)
+
+    def _start_finalizing(self, request_id: str) -> None:
+        self._stop_audio(request_id)
         self._state = State.FINALIZING
-        self._log.log(request_id, "release", duration_ms=int(held_ms))
         self._ui.show(UiUpdate(request_id, State.FINALIZING, "state"))
         self._background.submit(lambda: self._finalize(request_id))
 
     def _finalize(self, request_id: str) -> None:
-        self._provider.finish()
+        try:
+            text = self._provider.finish().strip()
+        except SpeechTimeout:
+            outcome = _Outcome("timeout", notice=NOTICE_HEARD_NOTHING)
+        except SpeechError:
+            outcome = _Outcome("speech_error", notice=NOTICE_SPEECH_UNAVAILABLE)
+        except Exception:  # noqa: BLE001 - a thread boundary: never leave the controller stuck
+            outcome = _Outcome("internal_error", notice=NOTICE_SPEECH_UNAVAILABLE)
+        else:
+            outcome = _Outcome("heard", text) if text else _Outcome("empty", notice=NOTICE_HEARD_NOTHING)
+        self._deliver(request_id, outcome)
+
+    def _deliver(self, request_id: str, outcome: _Outcome) -> None:
         with self._lock:
-            if request_id != self._request_id:
+            if request_id != self._request_id or self._state is not State.FINALIZING:
+                self._log.log(request_id, "late_result")
                 return
+            self._log.log(
+                request_id,
+                "final",
+                status=outcome.status,
+                duration_ms=self._elapsed_ms(self._released_at),
+            )
+            if outcome.status == "heard":
+                self._ui.show(UiUpdate(request_id, State.FINALIZING, "heard", outcome.text))
             self._to_idle()
+            if outcome.status != "heard":
+                self._ui.show(UiUpdate(request_id, State.IDLE, "notice", outcome.notice))
 
     def _on_audio(self, chunk: AudioChunk) -> None:
         with self._lock:
             if self._state is not State.LISTENING or self._request_id is None:
                 return
+            self._chunks += 1
             if not self._heard_audio:
                 self._heard_audio = True
+                self._log.log(
+                    self._request_id, "first_audio", duration_ms=self._elapsed_ms(self._pressed_at)
+                )
                 self._ui.show(UiUpdate(self._request_id, State.LISTENING, "listening"))
             self._provider.send(chunk)
 
-    def _cancel(self, reason: str) -> None:
+    def _cancel(self, reason: str, notice: str | None = None) -> None:
         request_id = self._request_id
         if request_id is None:
             return
         if self._state is State.LISTENING:
-            self._audio.stop()
+            self._stop_audio(request_id)
         self._abort_provider(request_id)
         self._log.log(request_id, "cancelled", reason=reason)
         self._to_idle()
+        if notice is not None:
+            self._ui.show(UiUpdate(request_id, State.IDLE, "notice", notice))
+
+    def _stop_audio(self, request_id: str) -> None:
+        self._audio.stop()
+        self._log.log(
+            request_id,
+            "audio_stopped",
+            peak_level=round(self._audio.peak_level(), 3),
+            chunks=self._chunks,
+        )
 
     def _abort_provider(self, request_id: str) -> None:
         try:

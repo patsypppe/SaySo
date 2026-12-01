@@ -5,6 +5,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 
+def default_transcripts_path() -> Path:
+    return Path.home() / "Library" / "Application Support" / "SaySo" / "test_transcripts.jsonl"
+
+
 class TranscriptStore:
     def __init__(self, path: Path, enabled: Callable[[], bool]) -> None:
         self._path = path

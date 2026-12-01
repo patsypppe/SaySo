@@ -107,3 +107,10 @@ def test_parallel_writers_produce_whole_lines(tmp_path: Path) -> None:
     for thread in threads:
         thread.join()
     assert len(read_lines(path)) == 800
+
+
+def test_default_log_path_is_in_the_library_logs_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sayso.storage.eventlog import default_log_path
+
+    monkeypatch.setenv("HOME", "/Users/someone")
+    assert default_log_path() == Path("/Users/someone/Library/Logs/SaySo/events.jsonl")

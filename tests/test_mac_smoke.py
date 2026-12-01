@@ -102,3 +102,52 @@ def test_event_tap_installs_and_removes_or_reports_missing_permission() -> None:
         return  # Input Monitoring not granted to this process
     tap.remove()
     tap.remove()  # safe twice
+
+
+def test_overlay_panel_never_takes_focus() -> None:
+    from sayso.ui.overlay import Overlay
+
+    panel = Overlay().panel
+    assert panel.canBecomeKeyWindow() is False
+    assert panel.canBecomeMainWindow() is False
+    assert panel.ignoresMouseEvents() is True
+    assert panel.hidesOnDeactivate() is False
+
+
+def test_overlay_shows_what_it_is_told() -> None:
+    from sayso.controller import State, UiUpdate
+    from sayso.ui.overlay import Overlay
+
+    overlay = Overlay()
+    overlay.apply(UiUpdate("r1", State.LISTENING, "interim", "open claude"))
+    assert overlay.text == "open claude"
+    overlay.apply(UiUpdate("r1", State.IDLE, "notice", "Heard nothing."))
+    assert overlay.text == "Heard nothing."
+    overlay.apply(UiUpdate("r1", State.FINALIZING, "heard", "next tab"))
+    assert "next tab" in overlay.text
+
+
+def test_permission_status_numbers_map_to_states() -> None:
+    from sayso.ui.permissions import PermissionState
+    from sayso.ui.permissions_mac import state_from_status
+
+    assert state_from_status(3) is PermissionState.GRANTED
+    assert state_from_status(0) is PermissionState.NOT_ASKED
+    assert state_from_status(1) is PermissionState.DENIED
+    assert state_from_status(2) is PermissionState.DENIED
+
+
+def test_current_states_covers_every_permission() -> None:
+    from sayso.ui.permissions import Permission
+    from sayso.ui.permissions_mac import MacPermissions
+
+    assert set(MacPermissions().current_states()) == set(Permission)
+
+
+def test_menu_bar_title_follows_the_state() -> None:
+    from sayso.controller import State
+    from sayso.ui.menubar import title_for
+
+    titles = {title_for(state, error=False) for state in State}
+    assert len(titles) == len(State)
+    assert title_for(State.IDLE, error=True) != title_for(State.IDLE, error=False)

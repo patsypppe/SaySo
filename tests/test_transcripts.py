@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from sayso.storage.transcripts import TranscriptStore
 from sayso.voice.hotkey import HotkeySignal
 from tests.fakes import RecordingProvider
@@ -89,3 +91,14 @@ def test_controller_records_an_empty_line_when_no_final_arrives(tmp_path: Path) 
     rig.clock.sleep(2.0)
     rig.controller.tick()
     assert lines(path) == [{"heard": ""}]
+
+
+def test_default_transcripts_path_is_in_application_support(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sayso.storage.transcripts import default_transcripts_path
+
+    monkeypatch.setenv("HOME", "/Users/someone")
+    assert default_transcripts_path() == Path(
+        "/Users/someone/Library/Application Support/SaySo/test_transcripts.jsonl"
+    )

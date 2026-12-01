@@ -25,6 +25,10 @@ _CODE = re.compile(r"[a-z0-9_.-]{1,40}")
 type FieldValue = int | float | bool | str
 
 
+def default_log_path() -> Path:
+    return Path.home() / "Library" / "Logs" / "SaySo" / "events.jsonl"
+
+
 def _is_safe(value: FieldValue) -> bool:
     if isinstance(value, str):
         return _CODE.fullmatch(value) is not None

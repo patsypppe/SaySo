@@ -6,7 +6,10 @@ MAC_ONLY = (
     "sayso.voice.audio",
     "sayso.voice.stt_apple",
     "sayso.voice.hotkey_tap",
-    "sayso.ui",
+    "sayso.app",
+    "sayso.ui.overlay",
+    "sayso.ui.menubar",
+    "sayso.ui.permissions_mac",
     "sayso.__main__",
     "sayso.actions.backend_mac",
 )

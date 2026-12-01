@@ -1,0 +1,83 @@
+"""Immutable data passed between the router, safety checks and executor."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Literal, get_args
+
+RouteStatus = Literal["matched", "no_match", "ambiguous", "unsupported"]
+ActionStatus = Literal[
+    "verified", "sent_unconfirmed", "blocked", "failed", "cancelled"
+]
+
+
+class ActionName(StrEnum):
+    OPEN_APP = "open_app"
+    SWITCH_APP = "switch_app"
+    QUIT_APP = "quit_app"
+    OPEN_SITE = "open_site"
+    SEARCH_GOOGLE = "search_google"
+    NEW_TAB = "new_tab"
+    NEXT_TAB = "next_tab"
+    PREVIOUS_TAB = "previous_tab"
+    SELECT_TAB = "select_tab"
+    LAST_TAB = "last_tab"
+    CLOSE_TAB = "close_tab"
+    REOPEN_TAB = "reopen_tab"
+    SCROLL = "scroll"
+    TYPE_TEXT = "type_text"
+
+
+def _check_status(status: object, allowed: object) -> None:
+    if status not in get_args(allowed):
+        raise ValueError(f"unknown status: {status!r}")
+
+
+@dataclass(frozen=True)
+class Action:
+    name: ActionName
+    args: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, ActionName):
+            raise TypeError("name must be an ActionName")
+        if not isinstance(self.args, Mapping):
+            raise TypeError("args must be a mapping")
+        args = dict(self.args)
+        if not all(isinstance(item, str) for pair in args.items() for item in pair):
+            # The values are not included: they may hold the user's text.
+            raise TypeError("args keys and values must be text")
+        object.__setattr__(self, "args", MappingProxyType(args))
+
+
+@dataclass(frozen=True)
+class RouteResult:
+    status: RouteStatus
+    actions: tuple[Action, ...] = ()
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        _check_status(self.status, RouteStatus)
+        actions = tuple(self.actions)
+        if not all(isinstance(action, Action) for action in actions):
+            raise TypeError("actions must all be Action")
+        if (self.status == "matched") != bool(actions):
+            raise ValueError("only a matched result has actions, and it needs them")
+        object.__setattr__(self, "actions", actions)
+
+
+@dataclass(frozen=True)
+class ActionResult:
+    status: ActionStatus
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        _check_status(self.status, ActionStatus)
+
+
+@dataclass(frozen=True)
+class AppInfo:
+    name: str
+    bundle_id: str
+    path: str | None = None

@@ -176,3 +176,21 @@ def test_stale_microphone_failure_does_not_cancel_a_newer_request(tmp_path: Path
     rig.controller.on_signal(PRESS)  # request 2 is now listening
     rig.controller.on_audio_failed("req1")
     assert rig.controller.state is State.LISTENING
+
+
+def test_audio_callback_never_waits_for_the_controller_lock(tmp_path: Path) -> None:
+    """On a Mac, stopping the microphone can wait for an audio callback that is still
+    running. If that callback waited for the controller lock, which is held while
+    stopping, the app would freeze. So the callback must not take it."""
+    import threading
+
+    rig = make_rig(tmp_path)
+    rig.controller.on_signal(PRESS)
+    worker = threading.Thread(target=rig.audio.emit, daemon=True)
+    with rig.controller._lock:
+        worker.start()
+        worker.join(timeout=1.0)
+        finished = not worker.is_alive()
+    worker.join()
+    assert finished
+    assert rig.provider.sent == [b"\x00"]

@@ -225,17 +225,17 @@ class Controller:
                 self._ui.show(UiUpdate(request_id, State.IDLE, "notice", outcome.notice))
 
     def _on_audio(self, chunk: AudioChunk) -> None:
-        with self._lock:
-            if self._state is not State.LISTENING or self._request_id is None:
-                return
-            self._chunks += 1
-            if not self._heard_audio:
-                self._heard_audio = True
-                self._log.log(
-                    self._request_id, "first_audio", duration_ms=self._elapsed_ms(self._pressed_at)
-                )
-                self._ui.show(UiUpdate(self._request_id, State.LISTENING, "listening"))
-            self._provider.send(chunk)
+        # Runs on the audio thread. It must never take self._lock: stopping the
+        # microphone (under that lock) may wait for this callback to return.
+        request_id = self._request_id
+        if self._state is not State.LISTENING or request_id is None:
+            return
+        self._chunks += 1
+        if not self._heard_audio:
+            self._heard_audio = True
+            self._log.log(request_id, "first_audio", duration_ms=self._elapsed_ms(self._pressed_at))
+            self._ui.show(UiUpdate(request_id, State.LISTENING, "listening"))
+        self._provider.send(chunk)
 
     def _cancel(self, reason: str, notice: str | None = None) -> None:
         request_id = self._request_id

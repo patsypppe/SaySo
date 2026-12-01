@@ -25,6 +25,7 @@ from sayso.voice.stt_base import SpeechError, SpeechProvider, SpeechTimeout
 MS_PER_SECOND = 1000.0
 NOTICE_NO_MICROPHONE = "No microphone available. Check the Microphone permission."
 NOTICE_SPEECH_UNAVAILABLE = "Speech recognition is not available right now."
+NOTICE_MICROPHONE_LOST = "The microphone stopped. Nothing was done."
 NOTICE_HEARD_NOTHING = "Heard nothing. Nothing was done."
 
 
@@ -145,6 +146,12 @@ class Controller:
                 return
             self._ui.show(UiUpdate(request_id, self._state, "interim", text))
 
+    def on_audio_failed(self, request_id: str) -> None:
+        """The microphone stopped working. Ignored if it belongs to an old request."""
+        with self._lock:
+            if request_id == self._request_id and self._state is State.LISTENING:
+                self._cancel("audio_failed", NOTICE_MICROPHONE_LOST)
+
     def _press(self) -> None:
         if self._state is not State.IDLE:
             self._cancel("new_press")
@@ -163,7 +170,7 @@ class Controller:
             self._fail(request_id, NOTICE_SPEECH_UNAVAILABLE, "speech_start_failed")
             return
         try:
-            self._audio.start(self._on_audio)
+            self._audio.start(self._on_audio, lambda: self.on_audio_failed(request_id))
         except AudioError:
             self._abort_provider(request_id)
             self._fail(request_id, NOTICE_NO_MICROPHONE, "audio_start_failed")

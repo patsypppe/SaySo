@@ -96,13 +96,17 @@ class FakeAudioSource:
         self.stops = 0
         self.open = False
         self._on_chunk: Callable[[object], None] | None = None
+        self._on_failure: Callable[[], None] | None = None
 
-    def start(self, on_chunk: Callable[[object], None]) -> None:
+    def start(
+        self, on_chunk: Callable[[object], None], on_failure: Callable[[], None]
+    ) -> None:
         if self.start_error is not None:
             raise self.start_error
         self.starts += 1
         self.open = True
         self._on_chunk = on_chunk
+        self._on_failure = on_failure
 
     def stop(self) -> None:
         if self.open:
@@ -111,6 +115,12 @@ class FakeAudioSource:
 
     def peak_level(self) -> float:
         return self.peak
+
+    def fail(self) -> None:
+        """Pretend the microphone stopped working (it is closed from then on)."""
+        assert self._on_failure is not None
+        self.open = False
+        self._on_failure()
 
     def emit(self, chunk: object = b"\x00") -> None:
         """Pretend the microphone produced a chunk (works even after stop)."""

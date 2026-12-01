@@ -4,7 +4,14 @@ version = "0.1.0"
 description = "Voice control for macOS: hold a hotkey, speak, release"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "pyobjc-core==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-avfoundation==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-cocoa==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-quartz==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-speech==13.1 ; sys_platform == 'darwin'",
+    "rumps==0.4.0 ; sys_platform == 'darwin'",
+]
 
 [build-system]
 requires = ["uv_build>=0.11.22,<0.12.0"]
@@ -17,6 +24,7 @@ addopts = "-W error"
 
 [dependency-groups]
 dev = [
+    "pyinstaller==6.22.3",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
 ]

@@ -13,8 +13,14 @@ class AudioError(Exception):
 
 
 class AudioSource(Protocol):
-    def start(self, on_chunk: Callable[[AudioChunk], None]) -> None:
-        """Open the microphone. Raises AudioError. on_chunk may run on any thread."""
+    def start(
+        self, on_chunk: Callable[[AudioChunk], None], on_failure: Callable[[], None]
+    ) -> None:
+        """Open the microphone. Raises AudioError.
+
+        on_chunk and on_failure may run on any thread. on_failure is called if the
+        microphone stops working while open (unplugged, device change).
+        """
         ...
 
     def stop(self) -> None:

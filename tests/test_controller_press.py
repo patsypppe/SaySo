@@ -140,3 +140,39 @@ def test_audio_start_failure_shows_no_microphone_notice_and_aborts_provider(
     notices = [u.text for u in rig.ui.updates if u.kind == "notice"]
     assert len(notices) == 1
     assert "microphone" in notices[0].lower()
+
+
+def test_microphone_lost_while_listening_cancels_with_notice(tmp_path: Path) -> None:
+    rig = make_rig(tmp_path)
+    rig.controller.on_signal(PRESS)
+    rig.audio.fail()
+    assert rig.controller.state is State.IDLE
+    assert rig.provider.aborted == ["req1"]
+    notices = [u.text for u in rig.ui.updates if u.kind == "notice"]
+    assert len(notices) == 1
+    assert "microphone" in notices[0].lower()
+
+
+def test_microphone_lost_during_the_tail_cancels_too(tmp_path: Path) -> None:
+    rig = make_rig(tmp_path)
+    rig.hold(1.0, settle=False)
+    rig.audio.fail()
+    assert rig.controller.state is State.IDLE
+    assert rig.background.pending == []
+
+
+def test_microphone_failure_when_idle_is_ignored(tmp_path: Path) -> None:
+    rig = make_rig(tmp_path)
+    rig.controller.on_signal(PRESS)
+    rig.controller.on_signal(CANCEL)
+    rig.ui.updates.clear()
+    rig.audio.fail()
+    assert rig.ui.updates == []
+
+
+def test_stale_microphone_failure_does_not_cancel_a_newer_request(tmp_path: Path) -> None:
+    rig = make_rig(tmp_path)
+    rig.controller.on_signal(PRESS)
+    rig.controller.on_signal(PRESS)  # request 2 is now listening
+    rig.controller.on_audio_failed("req1")
+    assert rig.controller.state is State.LISTENING

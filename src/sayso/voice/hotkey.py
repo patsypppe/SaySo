@@ -18,6 +18,13 @@ COMMAND_FLAG = 0x100000
 OTHER_MODIFIERS = SHIFT_FLAG | CONTROL_FLAG | COMMAND_FLAG
 
 
+# Quartz event types (CGEventTypes.h) and a marker SaySo stamps on events it posts.
+QUARTZ_KEY_DOWN = 10
+QUARTZ_FLAGS_CHANGED = 12
+QUARTZ_TAP_DISABLED = frozenset({0xFFFFFFFE, 0xFFFFFFFF})  # by timeout, by user input
+OWN_EVENT_MARKER = 0x53617953
+
+
 class HotkeySignal(StrEnum):
     PRESS = "press"
     RELEASE = "release"
@@ -92,3 +99,15 @@ class HotkeyTranslator:
         was_held = self._state == "held"
         self._state = "idle"
         return HotkeySignal.RELEASE if was_held else None
+
+
+def translate_quartz(event_type: int, keycode: int, flags: int, user_data: int) -> KeyEvent | None:
+    """Convert the fields of a Quartz event into a KeyEvent, or None if we do not care."""
+    if event_type in QUARTZ_TAP_DISABLED:
+        return KeyEvent("tap_disabled", 0, 0)
+    own = user_data == OWN_EVENT_MARKER
+    if event_type == QUARTZ_FLAGS_CHANGED:
+        return KeyEvent("flags", keycode, flags, own)
+    if event_type == QUARTZ_KEY_DOWN:
+        return KeyEvent("key_down", keycode, flags, own)
+    return None

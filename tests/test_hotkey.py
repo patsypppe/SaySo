@@ -2,10 +2,12 @@ import pytest
 
 from sayso.voice.hotkey import (
     HOTKEYS,
+    OWN_EVENT_MARKER,
     HotkeySignal,
     HotkeyTranslator,
     KeyEvent,
     lookup_hotkey,
+    translate_quartz,
 )
 
 SPEC = HOTKEYS["right_option"]
@@ -117,3 +119,35 @@ def test_unknown_hotkey_name_raises_value_error() -> None:
 
 def test_lookup_returns_the_table_entry() -> None:
     assert lookup_hotkey("right_option") is SPEC
+
+
+QUARTZ_KEY_DOWN = 10
+QUARTZ_FLAGS_CHANGED = 12
+QUARTZ_TAP_DISABLED_BY_TIMEOUT = 0xFFFFFFFE
+QUARTZ_TAP_DISABLED_BY_USER_INPUT = 0xFFFFFFFF
+
+
+def test_translate_quartz_flags_changed() -> None:
+    event = translate_quartz(QUARTZ_FLAGS_CHANGED, 61, 0x80040, 0)
+    assert event == KeyEvent("flags", 61, 0x80040)
+
+
+def test_translate_quartz_key_down() -> None:
+    assert translate_quartz(QUARTZ_KEY_DOWN, 0, 0, 0) == KeyEvent("key_down", 0, 0)
+
+
+@pytest.mark.parametrize(
+    "event_type", [QUARTZ_TAP_DISABLED_BY_TIMEOUT, QUARTZ_TAP_DISABLED_BY_USER_INPUT]
+)
+def test_translate_quartz_tap_disabled(event_type: int) -> None:
+    assert translate_quartz(event_type, 0, 0, 0) == KeyEvent("tap_disabled", 0, 0)
+
+
+def test_translate_quartz_marks_events_posted_by_saysos() -> None:
+    event = translate_quartz(QUARTZ_KEY_DOWN, 8, 0, OWN_EVENT_MARKER)
+    assert event is not None
+    assert event.own
+
+
+def test_translate_quartz_ignores_other_event_types() -> None:
+    assert translate_quartz(1, 0, 0, 0) is None  # a mouse click

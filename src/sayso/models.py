@@ -7,9 +7,7 @@ from types import MappingProxyType
 from typing import Literal, get_args
 
 RouteStatus = Literal["matched", "no_match", "ambiguous", "unsupported"]
-ActionStatus = Literal[
-    "verified", "sent_unconfirmed", "blocked", "failed", "cancelled"
-]
+ActionStatus = Literal["verified", "sent_unconfirmed", "blocked", "failed", "cancelled"]
 
 
 class ActionName(StrEnum):

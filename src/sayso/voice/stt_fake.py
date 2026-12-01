@@ -38,7 +38,7 @@ def _parse_event(line: bytes, earliest: float) -> SpeechEvent:
     if kind not in EVENT_TYPES:
         raise ValueError("type must be interim or final")
     if not isinstance(text, str):
-        raise ValueError("text must be text")
+        raise ValueError("text must be text")  # noqa: TRY004
     text.encode("utf-8")  # rejects lone surrogates
     return SpeechEvent(float(t), kind, text)
 

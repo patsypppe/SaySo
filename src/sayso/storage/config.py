@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 from urllib.parse import urlsplit
 
 MAX_FILE_BYTES = 1_000_000
@@ -50,7 +51,8 @@ class Config:
     agent_request_timeout_s: float = 15.0
     language: str = "en-US"
     aliases: Mapping[str, str] = field(
-        default_factory=lambda: {"chrome": "Google Chrome"})
+        default_factory=lambda: {"chrome": "Google Chrome"}
+    )
     sites: tuple[Site, ...] = field(default_factory=_default_sites)
     scroll_pixels: int = 500
     app_front_timeout_s: float = 10.0
@@ -86,14 +88,16 @@ def _whole_number(minimum: int) -> Callable[[object], int]:
 
 def _seconds(value: object) -> float:
     # The range comparison is False for NaN and safe for very large integers.
-    if type(value) not in (int, float) or not 0 < value <= MAX_NUMBER:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("expected a number")  # noqa: TRY004
+    if not 0 < value <= MAX_NUMBER:
         raise ValueError("expected a positive number")
     return float(value)
 
 
 def _aliases(value: object) -> dict[str, str]:
     if not isinstance(value, dict):
-        raise ValueError("expected an object")
+        raise ValueError("expected an object")  # noqa: TRY004
     return {_text(spoken): _text(app) for spoken, app in value.items()}
 
 
@@ -104,7 +108,7 @@ def _https_url(value: object) -> str:
     if any(char.isspace() or not char.isprintable() for char in url):
         raise ValueError("URL has spaces or control characters")
     parts = urlsplit(url)
-    parts.port  # raises ValueError for a port that is not a number
+    _ = parts.port  # raises ValueError for a port that is not a number
     if not parts.hostname or parts.username is not None or parts.password is not None:
         raise ValueError("URL needs a host and no user name or password")
     return url
@@ -125,31 +129,33 @@ def _site(value: object) -> Site:
 
 def _sites(value: object) -> tuple[Site, ...]:
     if not isinstance(value, list):
-        raise ValueError("expected a list")
+        raise ValueError("expected a list")  # noqa: TRY004
     sites = tuple(_site(item) for item in value)
     if len({site.id for site in sites}) != len(sites):
         raise ValueError("duplicate site id")
     return sites
 
 
-VALIDATORS: Mapping[str, Callable[[object], object]] = MappingProxyType({
-    "hotkey": _text,
-    "min_press_ms": _whole_number(0),
-    "audio_tail_ms": _whole_number(0),
-    "max_recording_s": _seconds,
-    "speech_timeout_s": _seconds,
-    "agent_model": _text,
-    "agent_effort": _text,
-    "agent_max_tool_calls": _whole_number(1),
-    "agent_command_timeout_s": _seconds,
-    "agent_request_timeout_s": _seconds,
-    "language": _text,
-    "aliases": _aliases,
-    "sites": _sites,
-    "scroll_pixels": _whole_number(1),
-    "app_front_timeout_s": _seconds,
-    "app_quit_timeout_s": _seconds,
-})
+VALIDATORS: Mapping[str, Callable[[object], object]] = MappingProxyType(
+    {
+        "hotkey": _text,
+        "min_press_ms": _whole_number(0),
+        "audio_tail_ms": _whole_number(0),
+        "max_recording_s": _seconds,
+        "speech_timeout_s": _seconds,
+        "agent_model": _text,
+        "agent_effort": _text,
+        "agent_max_tool_calls": _whole_number(1),
+        "agent_command_timeout_s": _seconds,
+        "agent_request_timeout_s": _seconds,
+        "language": _text,
+        "aliases": _aliases,
+        "sites": _sites,
+        "scroll_pixels": _whole_number(1),
+        "app_front_timeout_s": _seconds,
+        "app_quit_timeout_s": _seconds,
+    }
+)
 
 
 def default_config_path() -> Path:
@@ -186,7 +192,7 @@ def _parse(data: bytes) -> LoadResult:
     if not isinstance(raw, dict):
         return _defaults("it must hold a JSON object")
 
-    values: dict[str, object] = {}
+    values: dict[str, Any] = {}
     for item in fields(Config):
         if item.name not in raw:
             continue
@@ -199,8 +205,11 @@ def _parse(data: bytes) -> LoadResult:
     if not unknown:
         return LoadResult(Config(**values))
     named = ", ".join(
-        ascii(key[:MAX_KEY_CHARS]) for key in unknown[:MAX_NAMED_UNKNOWN_KEYS])
-    return LoadResult(Config(**values), f"config.json: ignored unknown settings: {named}")
+        ascii(key[:MAX_KEY_CHARS]) for key in unknown[:MAX_NAMED_UNKNOWN_KEYS]
+    )
+    return LoadResult(
+        Config(**values), f"config.json: ignored unknown settings: {named}"
+    )
 
 
 def load_config(path: Path) -> LoadResult:

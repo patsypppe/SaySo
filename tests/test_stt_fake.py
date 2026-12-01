@@ -30,7 +30,8 @@ def test_replays_with_timing_and_request_id():
     clock, seen = FakeClock(), []
     stt = started(
         clock=clock,
-        on_interim=lambda rid, text: seen.append((rid, text, clock.monotonic())))
+        on_interim=lambda rid, text: seen.append((rid, text, clock.monotonic())),
+    )
     stt.send(b"ab")
     assert stt.finish() == "open notes"
     assert seen == [("r1", "open", pytest.approx(0.2))]
@@ -94,8 +95,11 @@ def test_cancel_during_replay_returns_no_transcript(action):
         else:
             stt.start("r2")
 
-    events = (SpeechEvent(0, "interim", "a"), SpeechEvent(1, "interim", "b"),
-              SpeechEvent(2, "final", "c"))
+    events = (
+        SpeechEvent(0, "interim", "a"),
+        SpeechEvent(1, "interim", "b"),
+        SpeechEvent(2, "final", "c"),
+    )
     stt = started(events, on_interim)
     with pytest.raises(SpeechError):
         stt.finish()
@@ -117,8 +121,10 @@ def test_send_rejects_things_that_are_not_audio(chunk):
 
 
 def test_load_events(tmp_path):
-    data = (b'{"t":0.2,"type":"interim","text":"open"}\n\n'
-            b'{"t":0.9,"type":"final","text":"open notes"}\n')
+    data = (
+        b'{"t":0.2,"type":"interim","text":"open"}\n\n'
+        b'{"t":0.9,"type":"final","text":"open notes"}\n'
+    )
     assert load_events(replay_file(tmp_path, data)) == EVENTS
 
 
@@ -128,45 +134,64 @@ def test_empty_file_has_no_events(tmp_path, data):
 
 
 def test_load_events_accepts_windows_line_ends_bom_and_equal_times(tmp_path):
-    data = (b'\xef\xbb\xbf{"t":1,"type":"interim","text":"a"}\r\n'
-            b'{"t":1,"type":"final","text":"b"}')
+    data = (
+        b'\xef\xbb\xbf{"t":1,"type":"interim","text":"a"}\r\n'
+        b'{"t":1,"type":"final","text":"b"}'
+    )
     assert [e.text for e in load_events(replay_file(tmp_path, data))] == ["a", "b"]
 
 
-@pytest.mark.parametrize("text", [
-    "", "   ", "Open NOTES, please.", "type close Safari", "no, actually wait",
-    "line one\nline two", "tab\there", "sep arator s\u0085",
-    "café 日本語 שלום \U0001f600",
-    'quotes " and \\ backslash', "'; rm -rf ~ #", "nul\x00byte", "y" * 100_000,
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "   ",
+        "Open NOTES, please.",
+        "type close Safari",
+        "no, actually wait",
+        "line one\nline two",
+        "tab\there",
+        "sep\u2028arator\u2029s\u0085",
+        "caf\u00e9 \u65e5\u672c\u8a9e \u05e9\u05dc\u05d5\u05dd \U0001f600",
+        'quotes " and \\ backslash',
+        "'; rm -rf ~ #",
+        "nul\x00byte",
+        "y" * 100_000,
+    ],
+)
 @pytest.mark.parametrize("escaped", [True, False])
 def test_any_spoken_text_survives_replay(tmp_path, text, escaped):
-    line = json.dumps(
-        {"t": 0, "type": "final", "text": text}, ensure_ascii=escaped)
+    line = json.dumps({"t": 0, "type": "final", "text": text}, ensure_ascii=escaped)
     events = load_events(replay_file(tmp_path, line.encode("utf-8")))
     assert started(events).finish() == text
 
 
-@pytest.mark.parametrize("bad", [
-    b"nope", b"[]", b"null", b'"text"',
-    b'{"t":1,"type":"final"}',
-    b'{"t":1,"type":"final","text":"","extra":1}',
-    b'{"t":1,"t":2,"type":"final","text":""}',
-    b'{"t":-1,"type":"final","text":""}',
-    b'{"t":"1","type":"final","text":""}',
-    b'{"t":true,"type":"final","text":""}',
-    b'{"t":NaN,"type":"final","text":""}',
-    b'{"t":Infinity,"type":"final","text":""}',
-    b'{"t":' + b"9" * 400 + b',"type":"final","text":""}',
-    b'{"t":1,"type":"other","text":""}',
-    b'{"t":1,"type":["final"],"text":""}',
-    b'{"t":1,"type":"final","text":null}',
-    b'{"t":1,"type":"final","text":7}',
-    b'{"t":1,"type":"final","text":"\\ud800"}',
-    b'{"t":1,"type":"final","text":"\xff"}',
-    b'{"t":0.1,"type":"final","text":""}',
-    b"[" * 100_000,
-])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b"nope",
+        b"[]",
+        b"null",
+        b'"text"',
+        b'{"t":1,"type":"final"}',
+        b'{"t":1,"type":"final","text":"","extra":1}',
+        b'{"t":1,"t":2,"type":"final","text":""}',
+        b'{"t":-1,"type":"final","text":""}',
+        b'{"t":"1","type":"final","text":""}',
+        b'{"t":true,"type":"final","text":""}',
+        b'{"t":NaN,"type":"final","text":""}',
+        b'{"t":Infinity,"type":"final","text":""}',
+        b'{"t":' + b"9" * 400 + b',"type":"final","text":""}',
+        b'{"t":1,"type":"other","text":""}',
+        b'{"t":1,"type":["final"],"text":""}',
+        b'{"t":1,"type":"final","text":null}',
+        b'{"t":1,"type":"final","text":7}',
+        b'{"t":1,"type":"final","text":"\\ud800"}',
+        b'{"t":1,"type":"final","text":"\xff"}',
+        b'{"t":0.1,"type":"final","text":""}',
+        b"[" * 100_000,
+    ],
+)
 def test_load_events_names_bad_line(tmp_path, bad):
     path = replay_file(tmp_path, GOOD_LINE.encode() + b"\n" + bad + b"\n")
     with pytest.raises(ValueError, match="line 2"):

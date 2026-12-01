@@ -7,9 +7,21 @@ from sayso.models import Action, ActionName, ActionResult, AppInfo, RouteResult
 
 def test_action_names_match_spec():
     assert {n.value for n in ActionName} == {
-        "open_app", "switch_app", "quit_app", "open_site", "search_google",
-        "new_tab", "next_tab", "previous_tab", "select_tab", "last_tab",
-        "close_tab", "reopen_tab", "scroll", "type_text"}
+        "open_app",
+        "switch_app",
+        "quit_app",
+        "open_site",
+        "search_google",
+        "new_tab",
+        "next_tab",
+        "previous_tab",
+        "select_tab",
+        "last_tab",
+        "close_tab",
+        "reopen_tab",
+        "scroll",
+        "type_text",
+    }
 
 
 def test_action_ignores_later_changes_to_callers_dict():
@@ -27,10 +39,18 @@ def test_action_args_are_read_only():
         action.name = ActionName.NEW_TAB
 
 
-@pytest.mark.parametrize("args", [
-    {"index": 3}, {3: "index"}, {"index": None}, {"text": b"hi"},
-    [("index", "3")], "index=3", None,
-])
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"index": 3},
+        {3: "index"},
+        {"index": None},
+        {"text": b"hi"},
+        [("index", "3")],
+        "index=3",
+        None,
+    ],
+)
 def test_action_rejects_args_that_are_not_text_mappings(args):
     with pytest.raises(TypeError):
         Action(ActionName.SELECT_TAB, args)
@@ -42,12 +62,25 @@ def test_action_rejects_names_that_are_not_action_names(name):
         Action(name)
 
 
-@pytest.mark.parametrize("text", [
-    "", "   ", "help me plan my week", "line one\nline two\r\n",
-    "tab\there", "nul\x00byte", "sep arator ", "café 日本語",
-    "\U0001f600 emoji", "שלום", "'; rm -rf ~ #", "$(whoami)",
-    "<script>alert(1)</script>", "x" * 100_000,
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "   ",
+        "help me plan my week",
+        "line one\nline two\r\n",
+        "tab\there",
+        "nul\x00byte",
+        "sep\u2028arator\u2029",
+        "caf\u00e9 \u65e5\u672c\u8a9e",
+        "\U0001f600 emoji",
+        "\u05e9\u05dc\u05d5\u05dd",
+        "'; rm -rf ~ #",
+        "$(whoami)",
+        "<script>alert(1)</script>",
+        "x" * 100_000,
+    ],
+)
 def test_action_keeps_any_text_exactly(text):
     assert Action(ActionName.TYPE_TEXT, {"text": text}).args["text"] == text
 
@@ -73,8 +106,9 @@ def test_unknown_status_rejected(cls, status):
         cls(status)
 
 
-@pytest.mark.parametrize("status", [
-    "verified", "sent_unconfirmed", "blocked", "failed", "cancelled"])
+@pytest.mark.parametrize(
+    "status", ["verified", "sent_unconfirmed", "blocked", "failed", "cancelled"]
+)
 def test_every_action_status_accepted(status):
     assert ActionResult(status).status == status
 

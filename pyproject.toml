@@ -21,6 +21,7 @@ build-backend = "uv_build"
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-W error"
+markers = ["mac: touches real macOS frameworks; run with SAYSO_MAC_TESTS=1"]
 
 [dependency-groups]
 dev = [
@@ -28,3 +29,10 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
 ]
+
+[tool.mypy]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["objc", "AppKit", "Foundation", "Quartz", "AVFoundation", "Speech", "rumps", "PyObjCTools", "PyObjCTools.*"]
+ignore_missing_imports = true

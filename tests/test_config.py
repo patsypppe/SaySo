@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 
 import pytest
 
@@ -261,12 +262,12 @@ def test_failed_save_keeps_old_file_and_leaves_no_temp_file(tmp_path):
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_read_only_folder_still_returns_defaults(tmp_path):
-    folder = tmp_path / "locked"
-    folder.mkdir(mode=0o500)
-    try:
-        result = load_config(folder / "config.json")
-    finally:
-        folder.chmod(0o700)
+def test_no_permission_to_create_still_returns_defaults(tmp_path, monkeypatch):
+    # Simulated: real folder permissions are ignored when tests run as root.
+    def refuse(**_):
+        raise PermissionError
+
+    monkeypatch.setattr(tempfile, "mkstemp", refuse)
+    result = load_config(tmp_path / "config.json")
     assert result.config == Config()
     assert "could not create" in result.warning

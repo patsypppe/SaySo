@@ -48,6 +48,10 @@ class UiSink(Protocol):
         ...
 
 
+class TranscriptSink(Protocol):
+    def add(self, heard: str) -> None: ...
+
+
 class Background(Protocol):
     def submit(self, job: Callable[[], None]) -> None: ...
 
@@ -75,6 +79,7 @@ class Controller:
         config: Config,
         background: Background,
         new_id: Callable[[], str] = _default_id,
+        transcripts: TranscriptSink | None = None,
     ) -> None:
         self._clock = clock
         self._provider = provider
@@ -84,6 +89,7 @@ class Controller:
         self._config = config
         self._background = background
         self._new_id = new_id
+        self._transcripts = transcripts
         self._lock = threading.RLock()
         self._state = State.IDLE
         self._request_id: str | None = None
@@ -116,6 +122,8 @@ class Controller:
             if self._state is State.LISTENING:
                 self._tick_listening(request_id)
             elif self._elapsed_ms(self._released_at) >= self._config.speech_timeout_s * MS_PER_SECOND:
+                if self._transcripts is not None:
+                    self._transcripts.add("")  # keeps saved lines aligned with the phrase list
                 self._cancel("speech_timeout", NOTICE_HEARD_NOTHING)
 
     def _tick_listening(self, request_id: str) -> None:
@@ -201,6 +209,8 @@ class Controller:
                 status=outcome.status,
                 duration_ms=self._elapsed_ms(self._released_at),
             )
+            if self._transcripts is not None:
+                self._transcripts.add(outcome.text)
             if outcome.status == "heard":
                 self._ui.show(UiUpdate(request_id, State.FINALIZING, "heard", outcome.text))
             self._to_idle()

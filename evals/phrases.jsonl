@@ -1,0 +1,30 @@
+{"expected": "open claude"}
+{"expected": "open chrome"}
+{"expected": "open safari"}
+{"expected": "open notes"}
+{"expected": "open spotify"}
+{"expected": "switch to chrome"}
+{"expected": "switch to claude"}
+{"expected": "quit spotify"}
+{"expected": "close notes"}
+{"expected": "open youtube"}
+{"expected": "open gmail"}
+{"expected": "open github"}
+{"expected": "search google for best pizza near me"}
+{"expected": "search google for how to tie a tie"}
+{"expected": "new tab"}
+{"expected": "open a new tab in chrome"}
+{"expected": "open a new tab in safari"}
+{"expected": "next tab"}
+{"expected": "switch to the next tab"}
+{"expected": "previous tab"}
+{"expected": "switch to the third tab"}
+{"expected": "switch to the first tab"}
+{"expected": "go to tab five"}
+{"expected": "tab 2"}
+{"expected": "last tab"}
+{"expected": "close tab"}
+{"expected": "reopen tab"}
+{"expected": "scroll down"}
+{"expected": "scroll up"}
+{"expected": "type hello world"}

@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from sayso.controller import Controller
+from sayso.controller import Controller, TranscriptSink
 from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
 from sayso.voice.hotkey import HotkeySignal
@@ -51,6 +51,7 @@ def make_rig(
     config: Config | None = None,
     provider: RecordingProvider | None = None,
     audio: FakeAudioSource | None = None,
+    transcripts: TranscriptSink | None = None,
 ) -> Rig:
     clock = FakeClock()
     the_provider = provider or RecordingProvider()
@@ -69,5 +70,6 @@ def make_rig(
         config=the_config,
         background=background,
         new_id=lambda: next(ids),
+        transcripts=transcripts,
     )
     return Rig(controller, clock, the_provider, the_audio, ui, background, log_path, the_config)

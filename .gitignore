@@ -1,0 +1,14 @@
+.env
+.env.*
+*.log
+logs/
+events.jsonl
+build/
+dist/
+*.dmg
+.venv/
+__pycache__/
+.pytest_cache/
+.coverage
+.DS_Store
+.superpowers/

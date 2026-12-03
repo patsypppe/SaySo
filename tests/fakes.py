@@ -4,6 +4,7 @@ from collections.abc import Callable, Sequence
 
 from sayso.controller import UiUpdate
 from sayso.models import Action, ActionResult, AppInfo
+from sayso.voice.stt_base import SpeechError
 
 
 class FakeClock:
@@ -74,11 +75,15 @@ class RecordingProvider:
         self._current = request_id
         self.started.append(request_id)
 
-    def send(self, chunk: object) -> None:
-        self.sent.append(chunk)
+    def send(self, request_id: str, chunk: object) -> None:
+        if request_id == self._current:
+            self.sent.append(chunk)
 
-    def finish(self) -> str:
+    def finish(self, request_id: str) -> str:
         self.finished += 1
+        if request_id != self._current:
+            raise SpeechError("no recording to finish")
+        self._current = None
         if self.error is not None:
             raise self.error
         return self.text
@@ -95,6 +100,7 @@ class FakeAudioSource:
         self.starts = 0
         self.stops = 0
         self.open = False
+        self.chunk_callbacks: list[Callable[[object], None]] = []
         self._on_chunk: Callable[[object], None] | None = None
         self._on_failure: Callable[[], None] | None = None
 
@@ -106,6 +112,7 @@ class FakeAudioSource:
         self.starts += 1
         self.open = True
         self._on_chunk = on_chunk
+        self.chunk_callbacks.append(on_chunk)
         self._on_failure = on_failure
 
     def stop(self) -> None:

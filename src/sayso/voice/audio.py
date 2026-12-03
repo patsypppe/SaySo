@@ -16,6 +16,7 @@ from sayso.voice.audio_base import AudioChunk, AudioError
 AUTHORIZED = 3  # AVAuthorizationStatusAuthorized
 BUFFER_FRAMES = 1024
 BUS = 0
+MAX_RESTARTS = 3
 
 
 def microphone_status() -> int:
@@ -35,11 +36,23 @@ def peak_of(buffer: Any) -> float:
     return float(max(abs(first[index]) for index in range(frames)))
 
 
+def _new_engine() -> Any:
+    return AVFoundation.AVAudioEngine.alloc().init()
+
+
 class MacAudioSource:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        engine_factory: Callable[[], Any] = _new_engine,
+        status: Callable[[], int] = microphone_status,
+    ) -> None:
+        self._engine_factory = engine_factory
+        self._status = status
         self._lock = threading.Lock()
         self._engine: Any = None
         self._observer: Any = None
+        self._restarts = 0
         self._peak = 0.0
 
     def start(
@@ -48,13 +61,32 @@ class MacAudioSource:
         with self._lock:
             if self._engine is not None:
                 raise AudioError("the microphone is already open")
-            if microphone_status() != AUTHORIZED:
+            if self._status() != AUTHORIZED:
                 raise AudioError("microphone permission is not granted")
             self._peak = 0.0
+            self._restarts = 0
             self._engine = self._open(on_chunk, on_failure)
 
     def _open(self, on_chunk: Callable[[AudioChunk], None], on_failure: Callable[[], None]) -> Any:
-        engine = AVFoundation.AVAudioEngine.alloc().init()
+        engine = self._engine_factory()
+        self._capture(engine, on_chunk)
+
+        def on_change(notification: Any) -> None:
+            # Never block AVFoundation's thread: stopping the engine may wait for it.
+            threading.Thread(
+                target=self._handle_change,
+                args=(engine, on_chunk, on_failure),
+                daemon=True,
+                name="sayso-audio-change",
+            ).start()
+
+        self._observer = Foundation.NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(
+            AVFoundation.AVAudioEngineConfigurationChangeNotification, engine, None, on_change
+        )
+        return engine
+
+    def _capture(self, engine: Any, on_chunk: Callable[[AudioChunk], None]) -> None:
+        """Install the tap in the input's current format and start. Raises AudioError."""
         node = engine.inputNode()
         audio_format = node.outputFormatForBus_(BUS)
         if audio_format.sampleRate() <= 0 or audio_format.channelCount() == 0:
@@ -70,13 +102,32 @@ class MacAudioSource:
         if not started:
             node.removeTapOnBus_(BUS)
             raise AudioError("the audio engine did not start")
-        self._observer = Foundation.NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(
-            AVFoundation.AVAudioEngineConfigurationChangeNotification,
-            engine,
-            None,
-            lambda notification: on_failure(),
-        )
-        return engine
+
+    def _handle_change(
+        self,
+        engine: Any,
+        on_chunk: Callable[[AudioChunk], None],
+        on_failure: Callable[[], None],
+    ) -> None:
+        """The hardware format changed (a headset switching mode, a device unplugged).
+
+        macOS has stopped the engine. Restart it; report failure only if we cannot.
+        """
+        with self._lock:
+            if engine is not self._engine:
+                return  # already stopped
+            self._restarts += 1
+            if self._restarts <= MAX_RESTARTS and self._restart(engine, on_chunk):
+                return
+        on_failure()  # outside the lock: the controller will call stop()
+
+    def _restart(self, engine: Any, on_chunk: Callable[[AudioChunk], None]) -> bool:
+        try:
+            engine.inputNode().removeTapOnBus_(BUS)
+            self._capture(engine, on_chunk)
+        except Exception:  # noqa: BLE001 - AVFoundation raises Objective-C errors too
+            return False
+        return True
 
     def stop(self) -> None:
         with self._lock:

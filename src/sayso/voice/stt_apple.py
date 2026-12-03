@@ -84,15 +84,15 @@ class AppleSpeechProvider:
         with self._lock:
             self._session = session
 
-    def send(self, chunk: AudioChunk) -> None:
+    def send(self, request_id: str, chunk: AudioChunk) -> None:
         session = self._session
-        if session is not None and session.active:
+        if session is not None and session.active and session.request_id == request_id:
             session.request.appendAudioPCMBuffer_(chunk)
 
-    def finish(self) -> str:
+    def finish(self, request_id: str) -> str:
         with self._lock:
             session = self._session  # stays set while we wait, so abort() can cancel it
-        if session is None:
+        if session is None or session.request_id != request_id:
             raise SpeechError("no recording to finish")
         try:
             session.request.endAudio()

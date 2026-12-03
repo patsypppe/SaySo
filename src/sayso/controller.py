@@ -177,7 +177,10 @@ class Controller:
             self._fail(request_id, NOTICE_SPEECH_UNAVAILABLE, "speech_start_failed")
             return
         try:
-            self._audio.start(self._on_audio, lambda: self.on_audio_failed(request_id))
+            self._audio.start(
+                lambda chunk: self._on_audio(request_id, chunk),
+                lambda: self.on_audio_failed(request_id),
+            )
         except AudioError:
             self._abort_provider(request_id)
             self._fail(request_id, NOTICE_NO_MICROPHONE, "audio_start_failed")
@@ -201,7 +204,7 @@ class Controller:
 
     def _finalize(self, request_id: str) -> None:
         try:
-            text = self._provider.finish().strip()
+            text = self._provider.finish(request_id).strip()
         except SpeechTimeout:
             outcome = _Outcome("timeout", notice=NOTICE_HEARD_NOTHING)
         except SpeechError:
@@ -231,18 +234,17 @@ class Controller:
             if outcome.status != "heard":
                 self._ui.show(UiUpdate(request_id, State.IDLE, "notice", outcome.notice))
 
-    def _on_audio(self, chunk: AudioChunk) -> None:
+    def _on_audio(self, request_id: str, chunk: AudioChunk) -> None:
         # Runs on the audio thread. It must never take self._lock: stopping the
         # microphone (under that lock) may wait for this callback to return.
-        request_id = self._request_id
-        if self._state is not State.LISTENING or request_id is None:
+        if self._state is not State.LISTENING or request_id != self._request_id:
             return
         self._chunks += 1
         if not self._heard_audio:
             self._heard_audio = True
             self._log.log(request_id, "first_audio", duration_ms=self._elapsed_ms(self._pressed_at))
             self._ui.show(UiUpdate(request_id, State.LISTENING, "listening"))
-        self._provider.send(chunk)
+        self._provider.send(request_id, chunk)
 
     def _cancel(self, reason: str, notice: str | None = None) -> None:
         request_id = self._request_id

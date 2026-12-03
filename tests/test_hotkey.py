@@ -33,6 +33,14 @@ def test_press_then_release() -> None:
     ]
 
 
+def test_right_option_while_left_option_is_held_does_not_start() -> None:
+    both = KeyEvent("flags", SPEC.keycode, OPTION | SPEC.device_mask | 0x20)
+    assert feed_all(translator(), both, KeyEvent("flags", SPEC.keycode, OPTION | 0x20)) == [
+        None,
+        None,
+    ]
+
+
 def test_left_option_is_ignored() -> None:
     left = KeyEvent("flags", LEFT_OPTION_KEYCODE, OPTION | 0x20)
     assert feed_all(translator(), left, KeyEvent("flags", LEFT_OPTION_KEYCODE, 0)) == [None, None]

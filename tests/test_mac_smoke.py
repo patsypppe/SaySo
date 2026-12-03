@@ -62,7 +62,7 @@ def test_provider_finish_without_start_raises_speech_error() -> None:
     from sayso.voice.stt_apple import AppleSpeechProvider
 
     with pytest.raises(SpeechError):
-        AppleSpeechProvider(Config(), []).finish()
+        AppleSpeechProvider(Config(), []).finish("r1")
 
 
 def test_provider_abort_and_send_without_start_are_safe() -> None:
@@ -70,7 +70,7 @@ def test_provider_abort_and_send_without_start_are_safe() -> None:
 
     provider = AppleSpeechProvider(Config(), [])
     provider.abort()
-    provider.send(object())
+    provider.send("r1", object())
 
 
 def test_provider_rejects_an_unknown_language() -> None:
@@ -177,7 +177,7 @@ def test_provider_abort_cancels_a_finish_that_is_still_waiting() -> None:
 
     def finish() -> None:
         try:
-            provider.finish()
+            provider.finish("r1")
         except SpeechError as error:
             failures.append(error)
 
@@ -188,3 +188,23 @@ def test_provider_abort_cancels_a_finish_that_is_still_waiting() -> None:
     waiting.join(5.0)
     assert cancelled.is_set()
     assert [str(error) for error in failures] == ["cancelled"]
+
+
+def test_provider_ignores_audio_and_finish_meant_for_an_earlier_recording() -> None:
+    from sayso.voice import stt_apple
+
+    class Request:
+        def endAudio(self) -> None:
+            raise AssertionError("ended the wrong recording")
+
+        def appendAudioPCMBuffer_(self, chunk: object) -> None:
+            raise AssertionError("fed the wrong recording")
+
+    provider = stt_apple.AppleSpeechProvider(Config(), [])
+    current = stt_apple._Session("r2", Request(), None)
+    provider._session = current
+    provider.send("r1", object())
+    with pytest.raises(SpeechError):
+        provider.finish("r1")
+    assert provider._session is current
+    assert current.active

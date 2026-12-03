@@ -36,6 +36,13 @@ Tick each one. Write what happened when it does not work.
       goes back to "Ready".
 - [ ] **Quiet and loud.** Say "open claude" quietly, normally, and loudly, three times each.
       Note which ones are missed.
+- [ ] **Bluetooth headset.** If you use AirPods or another headset as the microphone, select
+      it in System Settings > Sound > Input and do 10 presses. Each one should show your words,
+      not "The microphone stopped".
+- [ ] **Unplugged microphone.** If you have a USB or wired microphone, unplug it while holding
+      the hotkey. SaySo goes back to Ready, or carries on with the Mac's own microphone. It
+      must not stay stuck on Listening.
+- [ ] **Left plus right Option.** Hold left Option, then press right Option. Nothing starts.
 - [ ] **No network.** Turn Wi-Fi off. Hold, speak, release. It still works (speech is on
       your Mac).
 - [ ] **Sleep.** Hold the hotkey, close the lid (or use Apple menu > Sleep), wake the Mac.

@@ -85,8 +85,8 @@ class FakeSpeechProvider:
         self._request_id = request_id
         self._chunks = ()
 
-    def send(self, chunk: bytes) -> None:
-        self._require_active()
+    def send(self, request_id: str, chunk: bytes) -> None:
+        self._require_active(request_id)
         if not isinstance(chunk, (bytes, bytearray, memoryview)):
             raise TypeError("audio must be bytes")
         self._chunks = (*self._chunks, bytes(chunk))
@@ -95,8 +95,8 @@ class FakeSpeechProvider:
         self._generation += 1
         self._request_id = None
 
-    def finish(self) -> str:
-        request_id = self._require_active()
+    def finish(self, request_id: str) -> str:
+        self._require_active(request_id)
         generation = self._generation
         began = self._clock.monotonic()
         for event in self._events:
@@ -112,10 +112,9 @@ class FakeSpeechProvider:
         self._request_id = None
         raise SpeechTimeout("no final transcript")
 
-    def _require_active(self) -> str:
-        if self._request_id is None:
+    def _require_active(self, request_id: str) -> None:
+        if self._request_id != request_id:
             raise SpeechError("no active request")
-        return self._request_id
 
     def _require_same_request(self, generation: int) -> None:
         if generation != self._generation:

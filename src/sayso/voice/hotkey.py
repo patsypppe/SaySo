@@ -46,10 +46,13 @@ class HotkeySpec:
     keycode: int
     device_mask: int  # which physical key (left or right) is down
     family_mask: int  # the modifier family, such as Option
+    other_side_mask: int = 0  # the same key on the other side of the keyboard
 
 
 HOTKEYS = {
-    "right_option": HotkeySpec(keycode=61, device_mask=0x40, family_mask=OPTION_FLAG),
+    "right_option": HotkeySpec(
+        keycode=61, device_mask=0x40, family_mask=OPTION_FLAG, other_side_mask=0x20
+    ),
 }
 
 
@@ -88,7 +91,8 @@ class HotkeyTranslator:
     def _feed_idle(self, event: KeyEvent) -> HotkeySignal | None:
         if event.kind != "flags" or event.keycode != self._spec.keycode:
             return None
-        if self._is_down(event) and not event.flags & OTHER_MODIFIERS:
+        blocking = OTHER_MODIFIERS | self._spec.other_side_mask
+        if self._is_down(event) and not event.flags & blocking:
             self._state = "held"
             return HotkeySignal.PRESS
         return None

@@ -255,3 +255,22 @@ def test_overlay_shows_the_step_and_the_result() -> None:
     assert overlay.text == "Open Notes…"
     overlay.apply(UiUpdate("r1", State.IDLE, "result", "Opened Notes."))
     assert overlay.text == "Opened Notes."
+
+
+@pytest.mark.parametrize("method", ["force_front", "quit"])
+def test_running_apps_are_looked_up_on_the_main_thread(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    from sayso.actions import backend_mac
+    from sayso.models import AppInfo
+
+    reads: list[object] = []
+
+    def on_main(read):
+        reads.append(read())
+        return reads[-1]
+
+    monkeypatch.setattr(backend_mac, "_on_main", on_main)
+    nothing = AppInfo("Nothing", "local.sayso.nothing")  # no such app, so nothing happens
+    getattr(backend_mac.MacBackend(), method)(nothing)
+    assert reads == [[]]

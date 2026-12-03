@@ -2,6 +2,8 @@ import plistlib
 import threading
 from pathlib import Path
 
+import pytest
+
 from sayso.brain.apps import AppCache, find_apps, merge_apps, normalize_name, scan_apps
 from sayso.models import AppInfo
 
@@ -112,3 +114,25 @@ def test_cache_refreshes_in_the_background_and_stops() -> None:
     cache.start_refreshing(0.01)
     assert refreshed.wait(2)
     cache.stop()
+
+
+@pytest.mark.parametrize(
+    "plist",
+    [
+        b'<?xml version="1.0" encoding="nope"?><plist version="1.0"><dict/></plist>',
+        b"<plist><key>a</key></plist>",
+    ],
+    ids=["unknown-encoding", "key-outside-dict"],
+)
+def test_scan_survives_plists_that_raise_unusual_errors(tmp_path: Path, plist: bytes) -> None:
+    make_app(tmp_path, "Good", "x.good")
+    bad = make_app(tmp_path, "Bad", "x.bad")
+    (bad / "Contents" / "Info.plist").write_bytes(plist)
+    assert [app.name for app in scan_apps([tmp_path])] == ["Good"]
+
+
+def test_cache_survives_any_error_from_a_refresh() -> None:
+    results = [(CHROME,)]
+    cache = AppCache(lambda: results.pop(0))
+    cache.refresh()  # the list is empty now, so pop raises IndexError
+    assert cache.apps == (CHROME,)

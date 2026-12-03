@@ -9,7 +9,6 @@ import threading
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from xml.parsers.expat import ExpatError
 
 from sayso.models import AppInfo
 
@@ -34,7 +33,7 @@ def _read_app(bundle: Path) -> AppInfo | None:
         with (bundle / "Contents" / "Info.plist").open("rb") as file:
             data = file.read(MAX_PLIST_BYTES)
         info = plistlib.loads(data)
-    except (OSError, ValueError, ExpatError, RecursionError, OverflowError):
+    except Exception:  # noqa: BLE001 - a trust boundary: plistlib raises many error types
         return None  # one bad bundle must not hide the others
     bundle_id = info.get("CFBundleIdentifier") if isinstance(info, dict) else None
     if not isinstance(bundle_id, str) or not bundle_id:
@@ -103,7 +102,7 @@ class AppCache:
     def refresh(self) -> None:
         try:
             self._apps = self._scan()
-        except OSError:
+        except Exception:  # noqa: BLE001 - the refresh thread must survive anything
             pass  # keep the list we have; the next refresh tries again
 
     def start_refreshing(self, interval_s: float) -> None:

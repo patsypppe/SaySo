@@ -132,12 +132,13 @@ class MacBackend:
         _workspace().openApplicationAtURL_configuration_completionHandler_(url, configuration, None)
 
     def force_front(self, app: AppInfo) -> None:
-        for running in _running(app.bundle_id):
+        for running in _on_main(lambda: _running(app.bundle_id)):
             running.activateWithOptions_(AppKit.NSApplicationActivateAllWindows)
 
     def quit(self, app: AppInfo) -> None:
         # terminate() only. A forced quit would lose unsaved work.
-        if not all([running.terminate() for running in _running(app.bundle_id)]):
+        found = _on_main(lambda: _running(app.bundle_id))
+        if not all([running.terminate() for running in found]):
             raise BackendError("the quit request was not accepted")
 
     def open_url(self, url: str) -> None:

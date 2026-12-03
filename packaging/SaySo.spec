@@ -7,7 +7,7 @@ SOURCE = os.path.join(SPECPATH, "..", "src")
 a = Analysis(
     [os.path.join(SOURCE, "sayso", "__main__.py")],
     pathex=[SOURCE],
-    hiddenimports=["sayso.app"],
+    hiddenimports=["sayso.app", "keyring.backends.macOS"],
 )
 pyz = PYZ(a.pure)
 exe = EXE(

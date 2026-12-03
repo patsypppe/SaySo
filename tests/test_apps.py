@@ -42,7 +42,7 @@ def test_scan_keeps_the_first_of_two_bundles_with_one_id(tmp_path: Path) -> None
 
 
 def test_normalize_ignores_case_spaces_and_invisible_marks() -> None:
-    assert normalize_name("‎WhatsApp ") == "whatsapp"
+    assert normalize_name("\u200eWhatsApp ") == "whatsapp"
     assert normalize_name("  Google   Chrome.app") == "google chrome"
 
 

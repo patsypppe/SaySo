@@ -110,7 +110,7 @@ def test_https_url_allowed() -> None:
 
 
 def test_sanitize() -> None:
-    assert sanitize_text("a\r\nb c d\x00e‮f") == "a b c def"
+    assert sanitize_text("a\r\nb\u2028c\u2029d\x00e\u202ef") == "a b c def"
     assert sanitize_text("one\ntwo\rthree\x0bfour\x85five") == "one two three four five"
     assert sanitize_text("x\ty") == "x y"
 
@@ -120,7 +120,7 @@ def test_sanitize_cuts_to_the_limit() -> None:
 
 
 def test_sanitize_keeps_emoji_joiners() -> None:
-    family = "\U0001f468‍\U0001f469"
+    family = "\U0001f468\u200d\U0001f469"
     assert sanitize_text(family) == family
 
 

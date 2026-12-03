@@ -151,7 +151,7 @@ def test_menu_bar_title_follows_the_state() -> None:
     idle, listening = (title_for(state, error=False) for state in (State.IDLE, State.LISTENING))
     working = {
         title_for(state, error=False)
-        for state in (State.FINALIZING, State.ROUTING, State.EXECUTING)
+        for state in (State.FINALIZING, State.ROUTING, State.THINKING, State.EXECUTING)
     }
     assert len(working) == 1 and len({idle, listening, *working}) == 3
     assert title_for(State.IDLE, error=True) != title_for(State.IDLE, error=False)

@@ -61,6 +61,8 @@ class Overlay:
     def _on_state(self, state: State, step: str) -> None:
         if state is State.EXECUTING:
             self._show(f"{step[:1].upper()}{step[1:]}…")
+        elif state is State.THINKING:
+            self._show("Thinking…")
         elif state is State.ROUTING:
             return
         elif state is State.LISTENING:

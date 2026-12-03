@@ -14,6 +14,7 @@ MAC_MODULES = (
     "sayso.ui.permissions_mac",
     "sayso.ui.menubar",
     "sayso.actions.backend_mac",
+    "keyring.backends.macOS",
     "sayso.app",
 )
 

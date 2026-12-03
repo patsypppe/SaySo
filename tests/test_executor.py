@@ -221,7 +221,7 @@ def test_front_change_between_field_lookup_and_insert_blocks() -> None:
 
 def test_nothing_left_after_sanitizing_is_blocked() -> None:
     backend = FakeBackend(front=NOTES, field=FIELD)
-    assert run(backend, typing("\x00‮")).status == "blocked"
+    assert run(backend, typing("\x00\u202e")).status == "blocked"
     assert backend.calls_to("insert_text") == []
 
 

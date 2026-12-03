@@ -131,3 +131,24 @@ def test_replay_bad_or_missing_file_exits_2_without_traceback_or_content(
     assert cli("replay", str(bad)) == 2
     err = capsys.readouterr().err
     assert "line 1" in err and "SECRET-CONTENT" not in err and "Traceback" not in err
+
+
+def test_import_env_prints_what_setup_returns(capsys: pytest.CaptureFixture[str]) -> None:
+    seen: list[Path] = []
+
+    def setup(path: Path) -> str:
+        seen.append(path)
+        return "Saved."
+
+    assert run_cli(["import-env", "x/.env"], start_app=never_started, setup=setup) == 0
+    assert seen == [Path("x/.env")] and capsys.readouterr().out.strip() == "Saved."
+
+
+def test_import_env_failure_exits_1_with_the_message(capsys: pytest.CaptureFixture[str]) -> None:
+    from sayso.model_setup import SetupError
+
+    def setup(path: Path) -> str:
+        raise SetupError("MODEL is missing")
+
+    assert run_cli(["import-env", "x"], start_app=never_started, setup=setup) == 1
+    assert "MODEL is missing" in capsys.readouterr().err

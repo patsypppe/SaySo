@@ -16,6 +16,8 @@ from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
+from sayso.safety import is_safe_base_url
+
 MAX_FILE_BYTES = 1_000_000
 MAX_NUMBER = 1_000_000
 MAX_NAMED_UNKNOWN_KEYS = 5
@@ -60,6 +62,7 @@ class Config:
     scroll_pixels: int = 500
     app_front_timeout_s: float = 10.0
     app_quit_timeout_s: float = 5.0
+    agent_base_url: str = ""  # an OpenAI-compatible address; empty means no model
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "aliases", MappingProxyType(dict(self.aliases)))
@@ -132,6 +135,14 @@ def _https_url(value: object) -> str:
     return url
 
 
+def _base_url(value: object) -> str:
+    if value == "":
+        return ""
+    if not isinstance(value, str) or not is_safe_base_url(value):
+        raise ValueError("expected an https address")
+    return value
+
+
 def _site(value: object) -> Site:
     if not isinstance(value, dict) or set(value) != {"id", "names", "url"}:
         raise ValueError("a site needs exactly id, names and url")
@@ -172,6 +183,7 @@ VALIDATORS: Mapping[str, Callable[[object], object]] = MappingProxyType(
         "scroll_pixels": _whole_number(1),
         "app_front_timeout_s": _seconds,
         "app_quit_timeout_s": _seconds,
+        "agent_base_url": _base_url,
     }
 )
 

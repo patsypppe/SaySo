@@ -1,6 +1,7 @@
 """Command-line entry: start the app, or run one of the developer commands.
 
 `text` and `replay` show what SaySo would do. They never execute anything.
+`import-env` saves the model settings from a .env file.
 """
 
 import importlib
@@ -9,25 +10,56 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from sayso.brain.apps import scan_apps
+from sayso.brain.model_client import ModelError
 from sayso.brain.router import RouteContext, route
+from sayso.model_setup import SetupError, build_rephraser, import_env
 from sayso.scoring import run as run_score
 from sayso.storage.config import default_config_path, load_config
+from sayso.storage.keys import default_key_store
 from sayso.voice.stt_fake import load_events
 
 USAGE = (
     "usage: sayso [--check | text <words> | replay <events.jsonl> | "
-    "score <phrases.jsonl> <transcripts.jsonl>]"
+    "import-env <file> | score <phrases.jsonl> <transcripts.jsonl>]"
 )
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
 
 ContextFactory = Callable[[], RouteContext]
+Setup = Callable[[Path], str]
+CHECK_PHRASE = "take me to my third tab"
 
 
 def default_context() -> RouteContext:
     """The installed apps and the owner's settings. No front app: this is a terminal."""
     config = load_config(default_config_path()).config
     return RouteContext(scan_apps(), config.aliases, config.sites)
+
+
+def setup_model(env_path: Path) -> str:
+    """Save the settings, then ask the model one made-up question to prove it works."""
+    keys = default_key_store()
+    import_env(env_path, default_config_path(), keys)
+    config = load_config(default_config_path()).config
+    rephraser = build_rephraser(config, keys)
+    assert rephraser is not None
+    try:
+        answer = rephraser.suggest(CHECK_PHRASE, default_context())
+    except ModelError as error:
+        raise SetupError(f"saved, but the test question failed. {error}") from None
+    return (
+        f"Saved: the key is in the Keychain; {config.agent_model} is set.\n"
+        f'Test: "{CHECK_PHRASE}" -> {answer or "NONE"}'
+    )
+
+
+def _import_env(path: str, setup: Setup) -> int:
+    try:
+        print(setup(Path(path)))
+    except SetupError as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_FAILURE
+    return 0
 
 
 def _check(modules: Sequence[str]) -> int:
@@ -86,6 +118,7 @@ def run_cli(
     start_app: Callable[[], int],
     check_modules: Sequence[str] = (),
     context: ContextFactory | None = None,
+    setup: Setup | None = None,
 ) -> int:
     make_context = context or default_context
     if not argv:
@@ -96,6 +129,8 @@ def run_cli(
         return _show_route(" ".join(argv[1:]), make_context)
     if argv[0] == "replay" and len(argv) == 2:
         return _replay(argv[1], make_context)
+    if argv[0] == "import-env" and len(argv) == 2:
+        return _import_env(argv[1], setup or setup_model)
     if argv[0] == "score" and len(argv) == 3:
         return _score(argv[1], argv[2])
     print(USAGE, file=sys.stderr)

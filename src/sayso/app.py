@@ -15,9 +15,11 @@ from sayso.brain.apps import AppCache
 from sayso.clock import SystemClock
 from sayso.command import context_from
 from sayso.controller import Controller, State, UiUpdate
+from sayso.model_setup import SetupError, build_rephraser
 from sayso.runner import Runner
 from sayso.storage.config import default_config_path, load_config
 from sayso.storage.eventlog import EventLog, default_log_path
+from sayso.storage.keys import default_key_store
 from sayso.storage.transcripts import TranscriptStore, default_transcripts_path
 from sayso.ui.menubar import MenuBarApp
 from sayso.ui.overlay import Overlay
@@ -107,6 +109,12 @@ def run() -> int:
     backend = MacBackend()
     actions = ActionThread(on_error=lambda: controller.on_internal_error())
     actions.start()
+    rephraser, model_problem = None, None
+    try:
+        rephraser = build_rephraser(config, default_key_store())
+    except SetupError as error:
+        log.log(None, "failed", reason="model_setup")
+        model_problem = f"Only exact commands work: {error}."
     controller = Controller(
         clock=clock,
         provider=AppleSpeechProvider(config, build_contextual_strings(config, app_names)),
@@ -119,6 +127,7 @@ def run() -> int:
         executor=Executor(backend, clock, config),
         context=context_from(config, lambda: apps.apps, backend),
         actions=actions,
+        rephraser=rephraser,
     )
     runner = Runner(controller, HotkeyTranslator(spec))
     runner.start()
@@ -142,8 +151,9 @@ def run() -> int:
         on_quit=quit_app,
     )
     ui.attach(menu)
-    if loaded.warning:
-        ui.show(UiUpdate(STARTUP_ID, State.IDLE, "notice", loaded.warning))
+    for problem in (loaded.warning, model_problem):
+        if problem:
+            ui.show(UiUpdate(STARTUP_ID, State.IDLE, "notice", problem))
 
     def try_install_tap() -> None:
         if input_monitoring_allowed():

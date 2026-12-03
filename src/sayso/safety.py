@@ -39,11 +39,12 @@ PROTECTED_IDS = frozenset(
     }
 )
 SYSTEM_PREFIX = "/System/Library/"
+LOCAL_HOSTS = ("localhost", "127.0.0.1")
 TEXT_ROLES = ("AXTextField", "AXTextArea", "AXComboBox")
 SECURE_SUBROLE = "AXSecureTextField"
 MAX_TYPED_CHARS = 2000
-LINE_BREAKS = ("\r\n", "\n", "\r", "\x0b", "\x0c", "\x85", " ", " ", "\t")
-JOINERS = frozenset("‌‍")  # part of emoji and normal spelling
+LINE_BREAKS = ("\r\n", "\n", "\r", "\x0b", "\x0c", "\x85", "\u2028", "\u2029", "\t")
+JOINERS = frozenset("\u200c\u200d")  # part of emoji and normal spelling
 REMOVED_CATEGORIES = ("Cc", "Cf", "Cs")
 
 
@@ -93,6 +94,20 @@ def url_block_reason(url: str) -> str | None:
     if not parts.hostname or parts.username is not None or parts.password is not None:
         return refused
     return None
+
+
+def is_safe_base_url(url: str) -> bool:
+    """Where the model key may be sent: https, or plain http only to this Mac."""
+    if any(c.isspace() or not c.isprintable() for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        _ = parts.port
+    except ValueError:
+        return False
+    if not parts.hostname or parts.username is not None or parts.password is not None:
+        return False
+    return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOCAL_HOSTS)
 
 
 def sanitize_text(text: str) -> str:

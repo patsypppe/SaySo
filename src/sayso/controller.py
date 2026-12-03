@@ -1,6 +1,6 @@
 """SaySo's state machine.
 
-IDLE -> LISTENING -> FINALIZING -> ROUTING -> EXECUTING -> IDLE.
+IDLE -> LISTENING -> FINALIZING -> ROUTING -> [THINKING] -> EXECUTING -> IDLE.
 Every press gets a new request id and cancels what was running; results that
 carry an old id are dropped.
 
@@ -19,6 +19,7 @@ from typing import Literal, Protocol
 
 from sayso.actions.describe import phrase
 from sayso.actions.executor import CancelToken, Executor
+from sayso.brain.rephrase import Rephraser
 from sayso.brain.router import RouteContext
 from sayso.clock import Clock
 from sayso.command import (
@@ -47,6 +48,7 @@ class State(StrEnum):
     LISTENING = "listening"
     FINALIZING = "finalizing"
     ROUTING = "routing"
+    THINKING = "thinking"  # waiting for the model
     EXECUTING = "executing"
 
 
@@ -102,6 +104,7 @@ class Controller:
         actions: Background,
         new_id: Callable[[], str] = _default_id,
         transcripts: TranscriptSink | None = None,
+        rephraser: Rephraser | None = None,
     ) -> None:
         self._clock = clock
         self._provider = provider
@@ -112,7 +115,9 @@ class Controller:
         self._background = background
         self._new_id = new_id
         self._transcripts = transcripts
-        self._commands = CommandRunner(context, executor, log)
+        self._commands = CommandRunner(
+            context, executor, log, rephraser, config.agent_request_timeout_s
+        )
         self._actions = actions
         self._token = CancelToken()
         self._action: Action | None = None
@@ -286,11 +291,20 @@ class Controller:
                 token,
                 starting=lambda action: self._starting(request_id, action),
                 since_release_ms=lambda: self._elapsed_ms(released_at),
+                thinking=lambda: self._thinking(request_id),
             )
         except Exception:  # noqa: BLE001 - a thread boundary: never leave the controller stuck
             self._log.log(request_id, "failed", reason="action_error")
             outcome = CommandOutcome("notice", NOTICE_ACTION_ERROR)
         self._finish_command(request_id, outcome)
+
+    def _thinking(self, request_id: str) -> bool:
+        with self._lock:
+            if request_id != self._request_id:
+                return False
+            self._state = State.THINKING
+            self._ui.show(UiUpdate(request_id, State.THINKING, "state"))
+            return True
 
     def _starting(self, request_id: str, action: Action) -> bool:
         with self._lock:

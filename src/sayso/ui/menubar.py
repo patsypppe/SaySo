@@ -31,10 +31,11 @@ STATUS_TEXT = {
     State.LISTENING: "Listening",
     State.FINALIZING: "Working",
     State.ROUTING: "Working",
+    State.THINKING: "Working",
     State.EXECUTING: "Working",
 }
 CONTROL_MISSING = "Ready (Accessibility not allowed)"
-WORKING = (State.FINALIZING, State.ROUTING, State.EXECUTING)
+WORKING = (State.FINALIZING, State.ROUTING, State.THINKING, State.EXECUTING)
 
 
 def title_for(state: State, *, error: bool) -> str:

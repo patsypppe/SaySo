@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "pyobjc-core==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-applicationservices==13.1 ; sys_platform == 'darwin'",
     "pyobjc-framework-avfoundation==13.1 ; sys_platform == 'darwin'",
     "pyobjc-framework-cocoa==13.1 ; sys_platform == 'darwin'",
     "pyobjc-framework-quartz==13.1 ; sys_platform == 'darwin'",

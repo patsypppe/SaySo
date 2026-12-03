@@ -208,3 +208,28 @@ def test_provider_ignores_audio_and_finish_meant_for_an_earlier_recording() -> N
         provider.finish("r1")
     assert provider._session is current
     assert current.active
+
+
+def test_backend_reads_have_the_right_types() -> None:
+    from sayso.actions.backend_mac import MacBackend
+    from sayso.models import AppInfo
+
+    backend = MacBackend()
+    front = backend.front_app()
+    assert front is None or isinstance(front, AppInfo)
+    running = backend.running_apps()
+    assert running and all(isinstance(app, AppInfo) for app in running)
+    assert backend.is_running("com.apple.finder") is True
+    assert backend.is_running("local.sayso.nothing") is False
+    browser = backend.default_browser()
+    assert browser is None or browser.bundle_id
+    assert backend.secure_input() in (True, False)
+    assert backend.can_control() in (True, False)
+
+
+def test_backend_has_every_interface_method() -> None:
+    from sayso.actions.backend_base import ActionBackend
+    from sayso.actions.backend_mac import MacBackend
+
+    wanted = {name for name in vars(ActionBackend) if not name.startswith("_")}
+    assert wanted <= set(dir(MacBackend))

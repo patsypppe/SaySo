@@ -29,6 +29,7 @@ NUMBERS: Mapping[str, int] = {
 }
 _DIGITS = re.compile(r"\d+")
 _NUMBER = rf"(?P<number>\d+(?:st|nd|rd|th)?|{'|'.join(NUMBERS)})"
+_ORDINAL = rf"(?P<number>\d+(?:st|nd|rd|th)|{'|'.join(_ORDINALS)})"
 
 _LEADING_PLEASE = re.compile(r"^\s*please\b[\s,]*", re.IGNORECASE)
 _TRAILING_PLEASE = re.compile(r"[\s,]*\bplease$", re.IGNORECASE)
@@ -37,18 +38,26 @@ _TYPE = re.compile(r"^type\s*[,:]?\s+(?P<rest>.+)$", re.IGNORECASE | re.DOTALL)
 _SEARCH = re.compile(r"^search\s+google\s+for\s*[,:]?\s+(?P<rest>.+)$", re.IGNORECASE | re.DOTALL)
 
 _NEW_TAB = re.compile(r"(?:open (?:a )?)?new tab(?: in (?P<browser>.+))?")
-_TAB_PHRASES: Mapping[str, ActionName] = {
-    "next tab": ActionName.NEXT_TAB,
-    "switch to the next tab": ActionName.NEXT_TAB,
-    "previous tab": ActionName.PREVIOUS_TAB,
-    "switch to the previous tab": ActionName.PREVIOUS_TAB,
-    "last tab": ActionName.LAST_TAB,
-    "close tab": ActionName.CLOSE_TAB,
-    "reopen tab": ActionName.REOPEN_TAB,
-}
-_SELECT_TAB = (
-    re.compile(rf"switch to the {_NUMBER} tab"),
-    re.compile(rf"(?:go to )?tab {_NUMBER}"),
+# "go to the next tab in chrome": an optional verb before, an optional browser after.
+_GO = r"(?:(?:go|switch|jump|move) to )?(?:the )?"
+_IN_BROWSER = r"(?: (?:in|on) (?P<browser>.+))?"
+_TAB_PHRASES: tuple[tuple[re.Pattern[str], ActionName], ...] = tuple(
+    (re.compile(pattern + _IN_BROWSER), name)
+    for pattern, name in (
+        (_GO + "next tab", ActionName.NEXT_TAB),
+        (_GO + "previous tab", ActionName.PREVIOUS_TAB),
+        (_GO + "last tab", ActionName.LAST_TAB),
+        (r"close (?:the |this )?tab", ActionName.CLOSE_TAB),
+        (r"reopen (?:the )?(?:closed )?tab", ActionName.REOPEN_TAB),
+    )
+)
+_SELECT_TAB = tuple(
+    re.compile(pattern + _IN_BROWSER)
+    for pattern in (
+        _GO + _ORDINAL + " tab",
+        "switch to the " + _NUMBER + " tab",  # the spec accepts any number form here
+        _GO + "tab (?:number )?" + _NUMBER,
+    )
 )
 _APP_COMMANDS = (
     (re.compile(r"open (?P<name>.+)"), ActionName.OPEN_APP),
@@ -133,15 +142,18 @@ def _in_browser(
 def _tab(text: str, context: RouteContext) -> RouteResult | None:
     if found := _NEW_TAB.fullmatch(text):
         return _in_browser(ActionName.NEW_TAB, context, found["browser"])
-    if text in _TAB_PHRASES:
-        return _in_browser(_TAB_PHRASES[text], context)
+    for pattern, name in _TAB_PHRASES:
+        if found := pattern.fullmatch(text):
+            return _in_browser(name, context, found["browser"])
     for pattern in _SELECT_TAB:
         if found := pattern.fullmatch(text):
             raw = found["number"]
             number = NUMBERS[raw] if raw in NUMBERS else int(_DIGITS.match(raw)[0])
             if not 1 <= number <= LAST_NUMBERED_TAB:
                 return _no_match()
-            return _in_browser(ActionName.SELECT_TAB, context, extra={"number": str(number)})
+            return _in_browser(
+                ActionName.SELECT_TAB, context, found["browser"], {"number": str(number)}
+            )
     return None
 
 

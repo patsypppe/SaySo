@@ -240,3 +240,66 @@ def test_route_is_pure() -> None:
     before = (CONTEXT.apps, dict(CONTEXT.aliases), CONTEXT.sites)
     assert route("open claude", CONTEXT) == route("open claude", CONTEXT)
     assert (CONTEXT.apps, dict(CONTEXT.aliases), CONTEXT.sites) == before
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "go to the first tab in chrome",
+        "go to the first tab",
+        "go to first tab",
+        "switch to first tab",
+        "jump to the first tab",
+        "move to the first tab",
+        "the first tab",
+        "first tab",
+        "tab number one",
+        "go to tab number 1 in chrome",
+        "switch to tab one on chrome",
+    ],
+)
+def test_spoken_variations_of_selecting_a_tab(text: str) -> None:
+    action = one(text)
+    assert (action.name, action.args["number"]) == (ActionName.SELECT_TAB, "1"), text
+    assert action.args["bundle_id"] == CHROME.bundle_id
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("go to the next tab", ActionName.NEXT_TAB),
+        ("next tab in chrome", ActionName.NEXT_TAB),
+        ("go to previous tab", ActionName.PREVIOUS_TAB),
+        ("go to the last tab in chrome", ActionName.LAST_TAB),
+        ("switch to the last tab", ActionName.LAST_TAB),
+        ("close the tab", ActionName.CLOSE_TAB),
+        ("close this tab", ActionName.CLOSE_TAB),
+        ("close tab in chrome", ActionName.CLOSE_TAB),
+        ("reopen the tab", ActionName.REOPEN_TAB),
+        ("reopen the closed tab", ActionName.REOPEN_TAB),
+    ],
+)
+def test_spoken_variations_of_other_tab_commands(text: str, name: ActionName) -> None:
+    assert one(text).name is name
+
+
+def test_named_browser_wins_over_the_front_app() -> None:
+    assert one("go to the second tab in safari").args["bundle_id"] == SAFARI.bundle_id
+    assert one("next tab on safari").args["bundle_id"] == SAFARI.bundle_id
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "next tab in notes",
+        "go to the first tab in firefox",
+        "one tab",
+        "go to the ninth tab in chrome",
+        "close all tabs",
+        "close the other tab",
+        "go to the first window",
+        "open the first tab of chrome and search",
+    ],
+)
+def test_tab_variations_that_must_not_match(text: str) -> None:
+    assert route(text, CONTEXT).status == "no_match", text

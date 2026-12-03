@@ -1,0 +1,76 @@
+import plistlib
+from pathlib import Path
+
+from sayso.brain.apps import find_apps, merge_apps, normalize_name, scan_apps
+from sayso.models import AppInfo
+
+CHROME = AppInfo("Google Chrome", "com.google.Chrome", "/Applications/Google Chrome.app")
+
+
+def make_app(folder: Path, name: str, bundle_id: str | None) -> Path:
+    contents = folder / f"{name}.app" / "Contents"
+    contents.mkdir(parents=True)
+    data = {} if bundle_id is None else {"CFBundleIdentifier": bundle_id}
+    (contents / "Info.plist").write_bytes(plistlib.dumps(data))
+    return contents.parent
+
+
+def test_scan_reads_name_and_bundle_id(tmp_path: Path) -> None:
+    bundle = make_app(tmp_path, "Google Chrome", "com.google.Chrome")
+    assert scan_apps([tmp_path]) == (AppInfo("Google Chrome", "com.google.Chrome", str(bundle)),)
+
+
+def test_scan_skips_bundle_with_broken_plist_and_keeps_others(tmp_path: Path) -> None:
+    make_app(tmp_path, "Good", "x.good")
+    make_app(tmp_path, "NoId", None)
+    make_app(tmp_path, "Broken", "x.broken")
+    (tmp_path / "Broken.app" / "Contents" / "Info.plist").write_bytes(b"not a plist")
+    (tmp_path / "Empty.app").mkdir()
+    listed = make_app(tmp_path, "ListPlist", "x.list")
+    (listed / "Contents" / "Info.plist").write_bytes(plistlib.dumps(["a"]))
+    apps = scan_apps([tmp_path / "missing", tmp_path])
+    assert [app.name for app in apps] == ["Good"]
+
+
+def test_scan_keeps_the_first_of_two_bundles_with_one_id(tmp_path: Path) -> None:
+    make_app(tmp_path / "a", "First", "x.same")
+    make_app(tmp_path / "b", "Second", "x.same")
+    assert [app.name for app in scan_apps([tmp_path / "a", tmp_path / "b"])] == ["First"]
+
+
+def test_normalize_ignores_case_spaces_and_invisible_marks() -> None:
+    assert normalize_name("‎WhatsApp ") == "whatsapp"
+    assert normalize_name("  Google   Chrome.app") == "google chrome"
+
+
+def test_find_by_exact_name_and_alias() -> None:
+    aliases = {"chrome": "Google Chrome"}
+    assert find_apps("google chrome", [CHROME], {}) == (CHROME,)
+    assert find_apps("Chrome", [CHROME], aliases) == (CHROME,)
+
+
+def test_find_never_matches_part_of_a_name() -> None:
+    assert find_apps("goog", [CHROME], {}) == ()
+    assert find_apps("google", [CHROME], {}) == ()
+    assert find_apps("", [CHROME], {}) == ()
+
+
+def test_two_apps_with_one_name_return_both() -> None:
+    one, two = AppInfo("Notes", "a.notes"), AppInfo("notes", "b.notes")
+    assert find_apps("notes", [one, two, one], {}) == (one, two)
+
+
+def test_merge_dedupes_by_bundle_id_and_does_not_mutate_inputs() -> None:
+    running = [AppInfo("Google Chrome", "com.google.Chrome"), AppInfo("Finder", "com.apple.finder")]
+    installed = [CHROME]
+    merged = merge_apps(installed, running)
+    assert merged == (CHROME, running[1])
+    assert installed == [CHROME] and len(running) == 2
+
+
+def test_merge_keeps_a_different_running_name_as_a_second_name() -> None:
+    installed = [AppInfo("Visual Studio Code", "com.microsoft.VSCode")]
+    running = [AppInfo("Code", "com.microsoft.VSCode")]
+    merged = merge_apps(installed, running)
+    assert find_apps("code", merged, {}) != ()
+    assert find_apps("visual studio code", merged, {}) != ()

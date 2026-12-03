@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from sayso.command import context_from
 from sayso.controller import State
+from sayso.storage.config import Config
 from sayso.models import AppInfo, FocusedField
 from sayso.voice.hotkey import HotkeySignal
 from tests.fakes import FakeBackend, RecordingProvider
@@ -176,3 +178,19 @@ def test_command_text_never_reaches_the_log(tmp_path: Path, words: str) -> None:
     rig = say(tmp_path, words, backend)
     rig.actions.run_pending()
     assert SENTINEL not in rig.log_path.read_text(encoding="utf-8")
+
+
+def test_executing_update_names_the_step_but_never_typed_text(tmp_path: Path) -> None:
+    backend = FakeBackend(front=NOTES, field=FocusedField("AXTextArea", "", True))
+    rig = say(tmp_path, f"type {SENTINEL}", backend)
+    rig.actions.run_pending()
+    executing = [u.text for u in rig.ui.updates if u.state is State.EXECUTING]
+    assert executing == ["typing"]
+
+
+def test_context_merges_installed_and_running_apps() -> None:
+    finder = AppInfo("Finder", "com.apple.finder")
+    backend = FakeBackend(front=NOTES, running=[finder], default_browser=CHROME)
+    context = context_from(Config(), lambda: (NOTES,), backend)()
+    assert context.apps == (NOTES, finder)
+    assert (context.front_app, context.default_browser) == (NOTES, CHROME)

@@ -148,8 +148,12 @@ def test_menu_bar_title_follows_the_state() -> None:
     from sayso.controller import State
     from sayso.ui.menubar import title_for
 
-    titles = {title_for(state, error=False) for state in State}
-    assert len(titles) == len(State)
+    idle, listening = (title_for(state, error=False) for state in (State.IDLE, State.LISTENING))
+    working = {
+        title_for(state, error=False)
+        for state in (State.FINALIZING, State.ROUTING, State.EXECUTING)
+    }
+    assert len(working) == 1 and len({idle, listening, *working}) == 3
     assert title_for(State.IDLE, error=True) != title_for(State.IDLE, error=False)
 
 
@@ -233,3 +237,21 @@ def test_backend_has_every_interface_method() -> None:
 
     wanted = {name for name in vars(ActionBackend) if not name.startswith("_")}
     assert wanted <= set(dir(MacBackend))
+
+
+def test_every_state_has_menu_text() -> None:
+    from sayso.controller import State
+    from sayso.ui.menubar import STATUS_TEXT
+
+    assert set(STATUS_TEXT) == set(State)
+
+
+def test_overlay_shows_the_step_and_the_result() -> None:
+    from sayso.controller import State, UiUpdate
+    from sayso.ui.overlay import Overlay
+
+    overlay = Overlay()
+    overlay.apply(UiUpdate("r1", State.EXECUTING, "state", "open Notes"))
+    assert overlay.text == "Open Notes…"
+    overlay.apply(UiUpdate("r1", State.IDLE, "result", "Opened Notes."))
+    assert overlay.text == "Opened Notes."

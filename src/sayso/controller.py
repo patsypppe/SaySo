@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, Protocol
 
+from sayso.actions.describe import phrase
 from sayso.actions.executor import CancelToken, Executor
 from sayso.brain.router import RouteContext
 from sayso.clock import Clock
@@ -297,7 +298,7 @@ class Controller:
                 return False
             self._action = action
             self._state = State.EXECUTING
-            self._ui.show(UiUpdate(request_id, State.EXECUTING, "state"))
+            self._ui.show(UiUpdate(request_id, State.EXECUTING, "state", phrase(action)))
             return True
 
     def _finish_command(self, request_id: str, outcome: CommandOutcome | None) -> None:

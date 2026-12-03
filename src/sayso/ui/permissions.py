@@ -1,7 +1,7 @@
 """What each permission is for, and what to turn off when one is missing.
 
 Pure logic with no macOS imports. Reading and requesting the real statuses is
-in permissions_mac.py. Accessibility joins this list in Milestone 2.
+in permissions_mac.py.
 """
 
 from collections.abc import Mapping
@@ -13,6 +13,7 @@ class Permission(StrEnum):
     MICROPHONE = "microphone"
     SPEECH = "speech"
     INPUT_MONITORING = "input_monitoring"
+    ACCESSIBILITY = "accessibility"
 
 
 class PermissionState(StrEnum):
@@ -24,6 +25,7 @@ class PermissionState(StrEnum):
 class Feature(StrEnum):
     VOICE = "voice"  # recording and recognising speech
     HOTKEY = "hotkey"  # noticing the key press
+    CONTROL = "control"  # pressing keys, scrolling and typing
 
 
 @dataclass(frozen=True)
@@ -40,16 +42,19 @@ _TITLES = {
     Permission.MICROPHONE: "Microphone",
     Permission.SPEECH: "Speech Recognition",
     Permission.INPUT_MONITORING: "Input Monitoring",
+    Permission.ACCESSIBILITY: "Accessibility",
 }
 _WHY = {
     Permission.MICROPHONE: "So SaySo can hear you while you hold the hotkey.",
     Permission.SPEECH: "So your speech can be turned into text. This happens on your Mac.",
     Permission.INPUT_MONITORING: "So SaySo can notice when you press and release the hotkey.",
+    Permission.ACCESSIBILITY: "So SaySo can press keys, scroll and type for you.",
 }
 _FEATURE = {
     Permission.MICROPHONE: Feature.VOICE,
     Permission.SPEECH: Feature.VOICE,
     Permission.INPUT_MONITORING: Feature.HOTKEY,
+    Permission.ACCESSIBILITY: Feature.CONTROL,
 }
 _RELAUNCH_NOTE = "After you allow it in System Settings, quit and reopen SaySo."
 ACTION_ALLOW = "Allow"

@@ -7,10 +7,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from sayso.actions.backend_base import ActionBackend
 from sayso.actions.describe import describe, phrase
 from sayso.actions.executor import CancelToken, Executor
+from sayso.brain.apps import merge_apps
 from sayso.brain.router import RouteContext, route
-from sayso.models import Action
+from sayso.models import Action, AppInfo
+from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
 
 NOT_SUPPORTED = "Not supported yet. Only the fixed commands work so far."
@@ -22,6 +25,23 @@ NOTHING_RAN = "Stopped. Nothing had run yet."
 class CommandOutcome:
     kind: Literal["result", "notice"]
     text: str
+
+
+def context_from(
+    config: Config, installed: Callable[[], tuple[AppInfo, ...]], backend: ActionBackend
+) -> Callable[[], RouteContext]:
+    """Reads what the router needs at the moment a command is routed."""
+
+    def read() -> RouteContext:
+        return RouteContext(
+            merge_apps(installed(), backend.running_apps()),
+            config.aliases,
+            config.sites,
+            front_app=backend.front_app(),
+            default_browser=backend.default_browser(),
+        )
+
+    return read
 
 
 @dataclass(frozen=True)

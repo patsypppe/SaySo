@@ -58,8 +58,14 @@ def test_all_granted_disables_nothing() -> None:
     assert disabled_features(ALL_GRANTED) == {}
 
 
-def test_nothing_granted_disables_both_features() -> None:
-    assert set(disabled_features({})) == {Feature.VOICE, Feature.HOTKEY}
+def test_nothing_granted_disables_every_feature() -> None:
+    assert set(disabled_features({})) == {Feature.VOICE, Feature.HOTKEY, Feature.CONTROL}
+
+
+def test_accessibility_disables_only_control() -> None:
+    disabled = disabled_features(with_state(Permission.ACCESSIBILITY, PermissionState.DENIED))
+    assert list(disabled) == [Feature.CONTROL]
+    assert "Accessibility" in disabled[Feature.CONTROL]
 
 
 def test_relaunch_note_shown_for_input_monitoring_until_granted() -> None:

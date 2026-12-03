@@ -3,6 +3,7 @@
 from collections.abc import Callable
 
 import AppKit
+import ApplicationServices as AS
 import AVFoundation
 import Foundation
 import Speech
@@ -19,6 +20,7 @@ SETTINGS_PANE = {
     Permission.MICROPHONE: "Privacy_Microphone",
     Permission.SPEECH: "Privacy_SpeechRecognition",
     Permission.INPUT_MONITORING: "Privacy_ListenEvent",
+    Permission.ACCESSIBILITY: "Privacy_Accessibility",
 }
 
 
@@ -32,6 +34,12 @@ def state_from_status(status: int) -> PermissionState:
 class MacPermissions:
     def __init__(self) -> None:
         self._asked_input_monitoring = False
+        self._asked_accessibility = False
+
+    def _accessibility(self) -> PermissionState:
+        if AS.AXIsProcessTrusted():
+            return PermissionState.GRANTED
+        return PermissionState.DENIED if self._asked_accessibility else PermissionState.NOT_ASKED
 
     def current_states(self) -> dict[Permission, PermissionState]:
         if input_monitoring_allowed():
@@ -46,6 +54,7 @@ class MacPermissions:
                 int(Speech.SFSpeechRecognizer.authorizationStatus())
             ),
             Permission.INPUT_MONITORING: monitoring,
+            Permission.ACCESSIBILITY: self._accessibility(),
         }
 
     def request(self, permission: Permission, done: Callable[[], None]) -> None:
@@ -60,9 +69,13 @@ class MacPermissions:
             )
         elif permission is Permission.SPEECH:
             Speech.SFSpeechRecognizer.requestAuthorization_(finished)
-        else:
+        elif permission is Permission.INPUT_MONITORING:
             self._asked_input_monitoring = True
             request_input_monitoring()
+            finished()
+        else:
+            self._asked_accessibility = True
+            AS.AXIsProcessTrustedWithOptions({AS.kAXTrustedCheckOptionPrompt: True})
             finished()
 
     def open_settings(self, permission: Permission) -> None:

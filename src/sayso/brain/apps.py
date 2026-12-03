@@ -5,8 +5,9 @@ Names must match exactly (or through a configured alias). Nothing is fuzzy.
 """
 
 import plistlib
+import threading
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
@@ -85,3 +86,32 @@ def find_apps(spoken: str, apps: Sequence[AppInfo], aliases: Mapping[str, str]) 
         if normalize_name(app.name) in wanted:
             found.setdefault(app.bundle_id, app)
     return tuple(found.values())
+
+
+class AppCache:
+    """The last scan of the app folders, refreshed away from the main thread."""
+
+    def __init__(self, scan: Callable[[], tuple[AppInfo, ...]] = scan_apps) -> None:
+        self._scan = scan
+        self._stopped = threading.Event()
+        self._apps = scan()
+
+    @property
+    def apps(self) -> tuple[AppInfo, ...]:
+        return self._apps
+
+    def refresh(self) -> None:
+        try:
+            self._apps = self._scan()
+        except OSError:
+            pass  # keep the list we have; the next refresh tries again
+
+    def start_refreshing(self, interval_s: float) -> None:
+        def loop() -> None:
+            while not self._stopped.wait(interval_s):
+                self.refresh()
+
+        threading.Thread(target=loop, daemon=True, name="sayso-apps").start()
+
+    def stop(self) -> None:
+        self._stopped.set()

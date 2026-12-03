@@ -1,7 +1,8 @@
 import plistlib
+import threading
 from pathlib import Path
 
-from sayso.brain.apps import find_apps, merge_apps, normalize_name, scan_apps
+from sayso.brain.apps import AppCache, find_apps, merge_apps, normalize_name, scan_apps
 from sayso.models import AppInfo
 
 CHROME = AppInfo("Google Chrome", "com.google.Chrome", "/Applications/Google Chrome.app")
@@ -74,3 +75,40 @@ def test_merge_keeps_a_different_running_name_as_a_second_name() -> None:
     merged = merge_apps(installed, running)
     assert find_apps("code", merged, {}) != ()
     assert find_apps("visual studio code", merged, {}) != ()
+
+
+def test_cache_holds_the_last_scan_until_refreshed() -> None:
+    scans = [(CHROME,), ()]
+    cache = AppCache(lambda: scans.pop(0))
+    assert cache.apps == (CHROME,) and cache.apps == (CHROME,)
+    cache.refresh()
+    assert cache.apps == ()
+
+
+def test_cache_keeps_the_old_list_when_a_refresh_fails() -> None:
+    def scan() -> tuple[AppInfo, ...]:
+        if scan.calls:
+            raise OSError("gone")
+        scan.calls += 1
+        return (CHROME,)
+
+    scan.calls = 0
+    cache = AppCache(scan)
+    cache.refresh()
+    assert cache.apps == (CHROME,)
+
+
+def test_cache_refreshes_in_the_background_and_stops() -> None:
+    refreshed = threading.Event()
+    seen: list[int] = []
+
+    def scan() -> tuple[AppInfo, ...]:
+        seen.append(1)
+        if len(seen) > 1:
+            refreshed.set()
+        return ()
+
+    cache = AppCache(scan)
+    cache.start_refreshing(0.01)
+    assert refreshed.wait(2)
+    cache.stop()

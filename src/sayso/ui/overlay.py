@@ -47,20 +47,23 @@ class Overlay:
 
     def apply(self, update: UiUpdate) -> None:
         if update.kind == "state":
-            self._on_state(update.state)
+            self._on_state(update.state, update.text)
         elif update.kind == "listening":
             self._show("Listening…")
         elif update.kind == "interim":
             self._show(update.text)
         elif update.kind == "heard":
-            self._show(f"Heard: {update.text}")
-            self._linger()
+            self._show(f"Heard: {update.text}")  # a result or notice follows
         else:
             self._show(update.text)
             self._linger()
 
-    def _on_state(self, state: State) -> None:
-        if state is State.LISTENING:
+    def _on_state(self, state: State, step: str) -> None:
+        if state is State.EXECUTING:
+            self._show(f"{step[:1].upper()}{step[1:]}…")
+        elif state is State.ROUTING:
+            return
+        elif state is State.LISTENING:
             self._show("Starting…")
         elif state is State.FINALIZING:
             if not self._has_text:

@@ -3,13 +3,17 @@
 import sys
 import threading
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import rumps
 from PyObjCTools import AppHelper
 
+from sayso.action_thread import ActionThread
+from sayso.actions.backend_mac import MacBackend
+from sayso.actions.executor import Executor
+from sayso.brain.apps import AppCache
 from sayso.clock import SystemClock
+from sayso.command import context_from
 from sayso.controller import Controller, State, UiUpdate
 from sayso.runner import Runner
 from sayso.storage.config import default_config_path, load_config
@@ -20,28 +24,15 @@ from sayso.ui.overlay import Overlay
 from sayso.ui.permissions import Permission, PermissionState
 from sayso.ui.permissions_mac import MacPermissions
 from sayso.voice.audio import MacAudioSource
-from sayso.voice.hotkey import HotkeyTranslator, lookup_hotkey
+from sayso.voice.hotkey import HotkeySignal, HotkeyTranslator, lookup_hotkey
 from sayso.voice.hotkey_tap import EventTap, HotkeyError, input_monitoring_allowed
 from sayso.voice.stt_apple import AppleSpeechProvider
 from sayso.voice.vocabulary import build_contextual_strings
 
-APP_FOLDERS = (
-    Path("/Applications"),
-    Path("/System/Applications"),
-    Path.home() / "Applications",
-)
 FIRST_RUN_DELAY_S = 1.0
 TAP_RETRY_S = 3.0
+APP_REFRESH_S = 60.0
 STARTUP_ID = "startup"
-
-
-def installed_app_names() -> list[str]:
-    """App names for the speech vocabulary. Read from the folders, never sent anywhere."""
-    names: set[str] = set()
-    for folder in APP_FOLDERS:
-        if folder.is_dir():
-            names.update(path.stem for path in folder.glob("*.app"))
-    return sorted(names)
 
 
 class ThreadBackground:
@@ -110,15 +101,24 @@ def run() -> int:
     save_transcripts = threading.Event()
     store = TranscriptStore(default_transcripts_path(), save_transcripts.is_set)
     ui = MainThreadUi(Overlay())
+    apps = AppCache()
+    apps.start_refreshing(APP_REFRESH_S)
+    app_names = sorted(app.name for app in apps.apps)
+    backend = MacBackend()
+    actions = ActionThread(on_error=lambda: controller.on_internal_error())
+    actions.start()
     controller = Controller(
         clock=clock,
-        provider=AppleSpeechProvider(config, build_contextual_strings(config, installed_app_names())),
+        provider=AppleSpeechProvider(config, build_contextual_strings(config, app_names)),
         audio=MacAudioSource(),
         ui=ui,
         log=log,
         config=config,
         background=ThreadBackground(),
         transcripts=store,
+        executor=Executor(backend, clock, config),
+        context=context_from(config, lambda: apps.apps, backend),
+        actions=actions,
     )
     runner = Runner(controller, HotkeyTranslator(spec))
     runner.start()
@@ -128,6 +128,9 @@ def run() -> int:
     def quit_app() -> None:
         tap.remove()
         runner.stop()
+        controller.on_signal(HotkeySignal.CANCEL)  # stop a command that is still running
+        actions.stop()
+        apps.stop()
         log.log(None, "app_stopped")
 
     menu = MenuBarApp(

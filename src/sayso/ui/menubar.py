@@ -26,13 +26,21 @@ REFRESH_S = 3.0
 CHECK = "✓"
 CROSS = "✗"
 DASH = "—"
-STATUS_TEXT = {State.IDLE: "Ready", State.LISTENING: "Listening", State.FINALIZING: "Working"}
+STATUS_TEXT = {
+    State.IDLE: "Ready",
+    State.LISTENING: "Listening",
+    State.FINALIZING: "Working",
+    State.ROUTING: "Working",
+    State.EXECUTING: "Working",
+}
+CONTROL_MISSING = "Ready (Accessibility not allowed)"
+WORKING = (State.FINALIZING, State.ROUTING, State.EXECUTING)
 
 
 def title_for(state: State, *, error: bool) -> str:
     if state is State.LISTENING:
         return f"{NAME} ●"
-    if state is State.FINALIZING:
+    if state in WORKING:
         return f"{NAME} …"
     return f"{NAME} !" if error else NAME
 
@@ -64,6 +72,8 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         self._status = rumps.MenuItem("Ready")
         self._state = State.IDLE
         self._blocked = ""
+        self._no_control = False
+        self._last_heard = rumps.MenuItem("Last heard: nothing yet")
         self._last = rumps.MenuItem("Last result: nothing yet")
         self._permission_menu = rumps.MenuItem("Permissions")
         self._save_item = rumps.MenuItem("Save test transcripts", callback=self._toggle_transcripts)
@@ -73,6 +83,7 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         settings.add(rumps.MenuItem("Delete saved test transcripts", callback=self._delete_transcripts))
         self.menu = [
             self._status,
+            self._last_heard,
             self._last,
             None,
             self._permission_menu,
@@ -93,7 +104,11 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
             self._render_status()
             self.title = title_for(update.state, error=self._error)
         elif update.kind == "heard":
-            self._last.title = f"Last heard: {_shorten(update.text)}"
+            self._last_heard.title = f"Last heard: {_shorten(update.text)}"
+        elif update.kind == "result":
+            self._error = False
+            self._last.title = f"Last result: {_shorten(update.text)}"
+            self.title = title_for(update.state, error=False)
         elif update.kind == "notice":
             self._error = True
             self._last.title = f"Last result: {_shorten(update.text)}"
@@ -104,6 +119,7 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         self._rebuild_permission_menu(describe_permissions(states))
         disabled = disabled_features(states)
         self._blocked = disabled.get(Feature.HOTKEY) or disabled.get(Feature.VOICE) or ""
+        self._no_control = Feature.CONTROL in disabled
         self._render_status()
         self._save_item.state = 1 if self._transcripts_enabled() else 0
 
@@ -111,6 +127,8 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         text = STATUS_TEXT[self._state]
         if self._state is State.IDLE and self._blocked:
             text = f"Not ready: {self._blocked}"
+        elif self._state is State.IDLE and self._no_control:
+            text = CONTROL_MISSING
         self._status.title = text
 
     def _rebuild_permission_menu(self, rows: list[PermissionRow]) -> None:

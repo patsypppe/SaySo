@@ -233,3 +233,21 @@ def test_a_terminal_window_is_never_read() -> None:
     screen = Screen("zsh", (ScreenElement("AXTextArea", "", "SECRET"),))
     step = make(FakeBackend(front=TERMINAL, screen=screen)).run("read_screen", {})
     assert not step.ok and "SECRET" not in step.text
+
+
+@pytest.mark.parametrize("tool", ["read_screen", "list_menu"])
+def test_looking_does_not_follow_an_app_the_owner_switched_to(tool: str) -> None:
+    backend = FakeBackend(front=NOTES)
+    actions = make(backend)
+    backend.front = CODE
+    step = actions.run(tool, {})
+    assert not step.ok and step.stop
+
+
+def test_looking_follows_a_switch_the_agent_itself_caused() -> None:
+    backend = FakeBackend(front=NOTES)
+    actions = make(backend)
+    assert actions.run("press_keys", {"keys": "cmd+tab"}).ok
+    backend.front = CODE
+    assert actions.run("read_screen", {}).ok
+    assert actions.run("press_keys", {"keys": "cmd+s"}).ok

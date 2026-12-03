@@ -76,11 +76,14 @@ class AgentActions:
         self._token = CancelToken()
         self._intended: AppInfo | None = None
         self._elements: tuple[ScreenElement, ...] = ()
+        # True after an action of ours that may legitimately bring another app forward.
+        self._may_switch = False
 
     def begin(self, token: CancelToken) -> None:
         self._token = token
         self._intended = self._backend.front_app()
         self._elements = ()
+        self._may_switch = False
 
     @property
     def front(self) -> AppInfo | None:
@@ -116,6 +119,13 @@ class AgentActions:
     def _claim(self) -> None:
         if not self._token.begin():
             raise _Refused("Cancelled.", stop=True)
+        self._may_switch = True
+
+    def _look(self) -> AppInfo:
+        """The app to read. A switch the owner made themselves stops the command."""
+        if self._may_switch:
+            self._intended, self._may_switch = self._backend.front_app(), False
+        return self._front_app()
 
     def _front_app(self) -> AppInfo:
         """The front app, which must still be the one this command is working in."""
@@ -192,8 +202,7 @@ class AgentActions:
 
     def _list_menu(self, args: object) -> str:
         self._need_control()
-        self._intended = self._backend.front_app()
-        items = self._backend.menu_items(self._front_app())
+        items = self._backend.menu_items(self._look())
         listing = "\n".join(" > ".join(path) for path in items)
         return listing or "No menu items could be read."
 
@@ -221,8 +230,7 @@ class AgentActions:
 
     def _read_screen(self, args: object) -> str:
         self._need_control()
-        self._intended = self._backend.front_app()
-        front = self._front_app()
+        front = self._look()
         if front.bundle_id in TERMINAL_IDS:
             raise _Refused("SaySo does not read terminal windows.")
         screen = self._backend.read_screen(front)
@@ -256,5 +264,4 @@ class AgentActions:
             raise _Refused(refused)
         self._claim()
         self._backend.open_url(url)
-        self._intended = self._backend.front_app()
         return "Opened in the default browser. Read the screen to check."

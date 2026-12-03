@@ -151,3 +151,40 @@ def test_menu_bar_title_follows_the_state() -> None:
     titles = {title_for(state, error=False) for state in State}
     assert len(titles) == len(State)
     assert title_for(State.IDLE, error=True) != title_for(State.IDLE, error=False)
+
+
+def test_provider_abort_cancels_a_finish_that_is_still_waiting() -> None:
+    import threading
+
+    from sayso.voice import stt_apple
+
+    ended = threading.Event()
+    cancelled = threading.Event()
+
+    class Request:
+        def endAudio(self) -> None:
+            ended.set()
+
+    class Task:
+        def cancel(self) -> None:
+            cancelled.set()
+
+    provider = stt_apple.AppleSpeechProvider(Config(), [])
+    session = stt_apple._Session("r1", Request(), None)
+    session.task = Task()
+    provider._session = session  # a recording in progress, without using the microphone
+    failures: list[SpeechError] = []
+
+    def finish() -> None:
+        try:
+            provider.finish()
+        except SpeechError as error:
+            failures.append(error)
+
+    waiting = threading.Thread(target=finish)
+    waiting.start()
+    assert ended.wait(1.0)
+    provider.abort()
+    waiting.join(5.0)
+    assert cancelled.is_set()
+    assert [str(error) for error in failures] == ["cancelled"]

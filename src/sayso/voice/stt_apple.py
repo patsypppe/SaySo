@@ -91,19 +91,24 @@ class AppleSpeechProvider:
 
     def finish(self) -> str:
         with self._lock:
-            session, self._session = self._session, None
+            session = self._session  # stays set while we wait, so abort() can cancel it
         if session is None:
             raise SpeechError("no recording to finish")
-        session.request.endAudio()
-        if not session.done.wait(self._config.speech_timeout_s):
-            session.active = False
-            session.task.cancel()
-            raise SpeechTimeout("no final result in time")
-        if not session.active:
-            raise SpeechError("cancelled")
-        if session.error is not None:
-            raise session.error
-        return session.text or ""
+        try:
+            session.request.endAudio()
+            if not session.done.wait(self._config.speech_timeout_s):
+                session.active = False
+                session.task.cancel()
+                raise SpeechTimeout("no final result in time")
+            if not session.active:
+                raise SpeechError("cancelled")
+            if session.error is not None:
+                raise session.error
+            return session.text or ""
+        finally:
+            with self._lock:
+                if self._session is session:
+                    self._session = None
 
     def abort(self) -> None:
         with self._lock:

@@ -79,3 +79,13 @@ class AppInfo:
     name: str
     bundle_id: str
     path: str | None = None
+
+
+@dataclass(frozen=True)
+class FocusedField:
+    """The text field that has the cursor. `handle` belongs to the backend."""
+
+    role: str
+    subrole: str
+    settable: bool
+    handle: object = field(default=None, compare=False, repr=False)

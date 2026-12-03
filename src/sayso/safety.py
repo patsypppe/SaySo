@@ -1,0 +1,105 @@
+"""The rules SaySo enforces in code (spec section 7). No macOS imports.
+
+Each *_block_reason returns None when allowed, else a short sentence for the
+owner. The sentences never contain the owner's words or anything on screen.
+"""
+
+import unicodedata
+from urllib.parse import urlsplit
+
+from sayso.models import AppInfo, FocusedField
+
+BROWSER_IDS = ("com.apple.Safari", "com.google.Chrome")
+# Not airtight: other apps can also run commands.
+TERMINAL_IDS = frozenset(
+    {
+        "com.apple.Terminal",
+        "com.apple.ScriptEditor2",
+        "com.googlecode.iterm2",
+        "dev.warp.Warp-Stable",
+        "com.github.wez.wezterm",
+        "net.kovidgoyal.kitty",
+        "org.alacritty",
+        "com.mitchellh.ghostty",
+        "co.zeit.hyper",
+        "org.tabby",
+    }
+)
+PROTECTED_IDS = frozenset(
+    {
+        "com.apple.finder",
+        "com.apple.dock",
+        "com.apple.systemuiserver",
+        "com.apple.loginwindow",
+        "com.apple.WindowManager",
+        "com.apple.controlcenter",
+        "com.apple.notificationcenterui",
+        "com.apple.Spotlight",
+        "local.sayso.app",
+    }
+)
+SYSTEM_PREFIX = "/System/Library/"
+TEXT_ROLES = ("AXTextField", "AXTextArea", "AXComboBox")
+SECURE_SUBROLE = "AXSecureTextField"
+MAX_TYPED_CHARS = 2000
+LINE_BREAKS = ("\r\n", "\n", "\r", "\x0b", "\x0c", "\x85", " ", " ", "\t")
+JOINERS = frozenset("‌‍")  # part of emoji and normal spelling
+REMOVED_CATEGORIES = ("Cc", "Cf", "Cs")
+
+
+def quit_block_reason(app: AppInfo) -> str | None:
+    if app.bundle_id in PROTECTED_IDS or (app.path or "").startswith(SYSTEM_PREFIX):
+        return f"SaySo does not quit {app.name}."
+    return None
+
+
+def keys_block_reason(front: AppInfo | None, intended_id: str | None) -> str | None:
+    if front is None or not intended_id:
+        return "Could not tell which app is in front."
+    if front.bundle_id != intended_id:
+        return "The front app changed, so SaySo stopped."
+    if front.bundle_id in TERMINAL_IDS:
+        return f"SaySo does not type or press keys in {front.name}."
+    return None
+
+
+def typing_block_reason(
+    front: AppInfo | None, intended_id: str | None, secure_input: bool
+) -> str | None:
+    if secure_input:
+        return "A password field is active. SaySo does not type there."
+    return keys_block_reason(front, intended_id)
+
+
+def field_block_reason(field: FocusedField | None) -> str | None:
+    if field is None:
+        return "No text field has the cursor."
+    if field.subrole == SECURE_SUBROLE:
+        return "SaySo does not type into password fields."
+    if field.role not in TEXT_ROLES or not field.settable:
+        return "The cursor is not in a text field SaySo can type into."
+    return None
+
+
+def url_block_reason(url: str) -> str | None:
+    refused = "SaySo only opens plain https links."
+    if not url.startswith("https://") or any(c.isspace() or not c.isprintable() for c in url):
+        return refused
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # raises for a port that is not a number
+    except ValueError:
+        return refused
+    if not parts.hostname or parts.username is not None or parts.password is not None:
+        return refused
+    return None
+
+
+def sanitize_text(text: str) -> str:
+    """One line, no control characters, limited length. Never adds a Return."""
+    for line_break in LINE_BREAKS:
+        text = text.replace(line_break, " ")
+    kept = (
+        c for c in text if c in JOINERS or unicodedata.category(c) not in REMOVED_CATEGORIES
+    )
+    return "".join(kept)[:MAX_TYPED_CHARS]

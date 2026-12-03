@@ -2,7 +2,10 @@ from pathlib import Path
 
 import pytest
 
+from sayso.brain.router import RouteContext
 from sayso.cli import run_cli
+from sayso.models import AppInfo
+from sayso.storage.config import Config
 
 
 def never_started() -> int:
@@ -64,3 +67,67 @@ def test_score_with_bad_file_reports_the_line_not_the_content(
     err = capsys.readouterr().err
     assert "line 1" in err
     assert "SECRET-CONTENT" not in err
+
+
+def context() -> RouteContext:
+    claude = AppInfo("Claude", "com.anthropic.claudefordesktop")
+    return RouteContext((claude,), Config().aliases, Config().sites)
+
+
+def cli(*argv: str) -> int:
+    return run_cli(list(argv), start_app=never_started, context=context)
+
+
+def test_text_prints_route_and_actions(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli("text", "open", "claude") == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "route: matched",
+        "action: open_app bundle_id=com.anthropic.claudefordesktop name=Claude",
+    ]
+
+
+def test_text_no_match(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli("text", "make a sandwich") == 0
+    assert capsys.readouterr().out.splitlines() == ["route: no_match"]
+
+
+def test_text_prints_the_reason(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli("text", "next tab") == 0
+    out = capsys.readouterr().out
+    assert out.startswith("route: ambiguous\nreason: No browser")
+
+
+def test_text_without_words_is_usage(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli("text") == 2
+    assert "usage" in capsys.readouterr().err.lower()
+
+
+def test_replay_routes_the_final_event_not_interim(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    events = tmp_path / "e.jsonl"
+    events.write_text(
+        '{"t": 0.1, "type": "interim", "text": "scroll down"}\n'
+        '{"t": 0.2, "type": "final", "text": "open claude"}\n',
+        encoding="utf-8",
+    )
+    assert cli("replay", str(events)) == 0
+    assert "action: open_app" in capsys.readouterr().out
+
+
+def test_replay_without_final(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    events = tmp_path / "e.jsonl"
+    events.write_text('{"t": 0.1, "type": "interim", "text": "scroll down"}\n', encoding="utf-8")
+    assert cli("replay", str(events)) == 0
+    assert capsys.readouterr().out.strip() == "no final transcript; nothing would run"
+
+
+def test_replay_bad_or_missing_file_exits_2_without_traceback_or_content(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli("replay", str(tmp_path / "no")) == 2
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("SECRET-CONTENT\n", encoding="utf-8")
+    assert cli("replay", str(bad)) == 2
+    err = capsys.readouterr().err
+    assert "line 1" in err and "SECRET-CONTENT" not in err and "Traceback" not in err

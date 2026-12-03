@@ -18,6 +18,9 @@ exe = EXE(
     name="SaySo",
     console=False,
     target_arch="arm64",
+    # Optional: a code-signing certificate name, so macOS keeps permissions across
+    # rebuilds. Unset means an ad hoc signature.
+    codesign_identity=os.environ.get("SAYSO_SIGN_IDENTITY") or None,
 )
 coll = COLLECT(exe, a.binaries, a.datas, name="SaySo")
 app = BUNDLE(

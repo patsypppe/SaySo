@@ -79,3 +79,8 @@ def test_bundle_containing_an_api_key_fails_without_printing_it(tmp_path: Path) 
 
 def test_missing_bundle_fails(tmp_path: Path) -> None:
     assert check(tmp_path / "nope").returncode != 0
+
+
+def test_spec_takes_an_optional_signing_identity() -> None:
+    text = SPEC.read_text(encoding="utf-8")
+    assert 'codesign_identity=os.environ.get("SAYSO_SIGN_IDENTITY") or None' in text

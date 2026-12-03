@@ -21,7 +21,7 @@ def test_late_finish_job_does_not_take_over_the_next_recording(tmp_path: Path) -
     rig.background.run_pending()
     assert [u.text for u in rig.ui.updates if u.kind == "heard"] == ["second words"]
     assert [u.text for u in rig.ui.updates if u.kind == "notice"] == []
-    assert rig.controller.state is State.IDLE
+    assert rig.controller.state is State.ROUTING
 
 
 def test_audio_from_an_earlier_recording_is_not_sent_to_the_next(tmp_path: Path) -> None:

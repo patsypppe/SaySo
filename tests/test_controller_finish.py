@@ -54,6 +54,8 @@ def test_final_text_is_shown_as_heard(tmp_path: Path) -> None:
     rig.hold(1.0)
     rig.background.run_pending()
     assert heard(rig) == ["open claude"]
+    assert rig.controller.state is State.ROUTING
+    rig.actions.run_pending()
     assert rig.controller.state is State.IDLE
 
 

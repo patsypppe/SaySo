@@ -4,17 +4,25 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from sayso.actions.executor import Executor
+from sayso.brain.router import RouteContext
 from sayso.controller import Controller, TranscriptSink
+from sayso.models import AppInfo
 from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
 from sayso.voice.hotkey import HotkeySignal
 from tests.fakes import (
     FakeAudioSource,
+    FakeBackend,
     FakeClock,
     FakeUi,
     QueuedBackground,
     RecordingProvider,
 )
+
+CHROME = AppInfo("Google Chrome", "com.google.Chrome")
+NOTES = AppInfo("Notes", "com.apple.Notes")
+FINDER = AppInfo("Finder", "com.apple.finder")
 
 
 @dataclass(frozen=True)
@@ -27,6 +35,8 @@ class Rig:
     background: QueuedBackground
     log_path: Path
     config: Config
+    backend: FakeBackend
+    actions: QueuedBackground
 
     def hold(self, seconds: float = 1.0, *, settle: bool = True) -> None:
         """Press, speak for `seconds`, release; with settle, wait out the tail."""
@@ -52,6 +62,7 @@ def make_rig(
     provider: RecordingProvider | None = None,
     audio: FakeAudioSource | None = None,
     transcripts: TranscriptSink | None = None,
+    backend: FakeBackend | None = None,
 ) -> Rig:
     clock = FakeClock()
     the_provider = provider or RecordingProvider()
@@ -61,6 +72,17 @@ def make_rig(
     log_path = tmp_path / "events.jsonl"
     ids = iter(f"req{number}" for number in range(1, 1000))
     the_config = config or Config()
+    the_backend = backend or FakeBackend()
+    actions = QueuedBackground()
+
+    def context() -> RouteContext:
+        return RouteContext(
+            (CHROME, NOTES, FINDER),
+            the_config.aliases,
+            the_config.sites,
+            front_app=the_backend.front_app(),
+        )
+
     controller = Controller(
         clock=clock,
         provider=the_provider,
@@ -71,5 +93,11 @@ def make_rig(
         background=background,
         new_id=lambda: next(ids),
         transcripts=transcripts,
+        executor=Executor(the_backend, clock, the_config),
+        context=context,
+        actions=actions,
     )
-    return Rig(controller, clock, the_provider, the_audio, ui, background, log_path, the_config)
+    return Rig(
+        controller, clock, the_provider, the_audio, ui, background, log_path, the_config,
+        the_backend, actions,
+    )

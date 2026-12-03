@@ -1,11 +1,13 @@
-"""The listening half of SaySo's state machine (Milestone 1).
+"""SaySo's state machine.
 
-IDLE -> LISTENING -> FINALIZING -> IDLE. Routing and acting arrive in Milestone 2.
-Every press gets a new request id; results that carry an old id are dropped.
+IDLE -> LISTENING -> FINALIZING -> ROUTING -> EXECUTING -> IDLE.
+Every press gets a new request id and cancels what was running; results that
+carry an old id are dropped.
 
 Threading: on_signal, on_interim, tick and the audio callback may be called from
 different threads. They only change state and call the injected collaborators,
-which must not block. provider.finish() runs through `background`.
+which must not block. provider.finish() runs through `background`; routing and actions
+run through `actions`, which must run one job at a time.
 """
 
 import secrets
@@ -15,7 +17,16 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, Protocol
 
+from sayso.actions.executor import CancelToken, Executor
+from sayso.brain.router import RouteContext
 from sayso.clock import Clock
+from sayso.command import (
+    NOTICE_ACTION_ERROR,
+    CommandOutcome,
+    CommandRunner,
+    stopped_message,
+)
+from sayso.models import Action
 from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
 from sayso.voice.audio_base import AudioChunk, AudioError, AudioSource
@@ -34,13 +45,18 @@ class State(StrEnum):
     IDLE = "idle"
     LISTENING = "listening"
     FINALIZING = "finalizing"
+    ROUTING = "routing"
+    EXECUTING = "executing"
+
+
+CAPTURING = (State.LISTENING, State.FINALIZING)
 
 
 @dataclass(frozen=True)
 class UiUpdate:
     request_id: str
     state: State
-    kind: Literal["state", "listening", "interim", "heard", "notice"]
+    kind: Literal["state", "listening", "interim", "heard", "result", "notice"]
     text: str = ""
 
 
@@ -80,6 +96,9 @@ class Controller:
         log: EventLog,
         config: Config,
         background: Background,
+        executor: Executor,
+        context: Callable[[], RouteContext],
+        actions: Background,
         new_id: Callable[[], str] = _default_id,
         transcripts: TranscriptSink | None = None,
     ) -> None:
@@ -92,6 +111,11 @@ class Controller:
         self._background = background
         self._new_id = new_id
         self._transcripts = transcripts
+        self._commands = CommandRunner(context, executor, log)
+        self._actions = actions
+        self._token = CancelToken()
+        self._action: Action | None = None
+        self._stopped_notice: str | None = None
         self._lock = threading.RLock()
         self._state = State.IDLE
         self._request_id: str | None = None
@@ -123,7 +147,11 @@ class Controller:
                 return
             if self._state is State.LISTENING:
                 self._tick_listening(request_id)
-            elif self._elapsed_ms(self._released_at) >= self._config.speech_timeout_s * MS_PER_SECOND:
+            elif (
+                self._state is State.FINALIZING
+                and self._elapsed_ms(self._released_at)
+                >= self._config.speech_timeout_s * MS_PER_SECOND
+            ):
                 if self._transcripts is not None:
                     self._transcripts.add("")  # keeps saved lines aligned with the phrase list
                 self._cancel("speech_timeout", NOTICE_HEARD_NOTHING)
@@ -143,7 +171,7 @@ class Controller:
 
     def on_interim(self, request_id: str, text: str) -> None:
         with self._lock:
-            if request_id != self._request_id or self._state is State.IDLE:
+            if request_id != self._request_id or self._state not in CAPTURING:
                 return
             self._ui.show(UiUpdate(request_id, self._state, "interim", text))
 
@@ -160,6 +188,7 @@ class Controller:
             self._cancel("internal_error", NOTICE_INTERNAL_ERROR)
 
     def _press(self) -> None:
+        self._stopped_notice = None
         if self._state is not State.IDLE:
             self._cancel("new_press")
         request_id = self._new_id()
@@ -191,7 +220,8 @@ class Controller:
             return
         held_ms = self._elapsed_ms(self._pressed_at)
         if held_ms < self._config.min_press_ms:
-            self._cancel("short_press")
+            # A quick tap that stopped a command must not lose the "Stopped" message.
+            self._cancel("short_press", self._stopped_notice)
             return
         self._released_at = self._clock.monotonic()
         self._log.log(request_id, "release", duration_ms=held_ms)
@@ -230,9 +260,54 @@ class Controller:
                 self._transcripts.add(outcome.text)
             if outcome.status == "heard":
                 self._ui.show(UiUpdate(request_id, State.FINALIZING, "heard", outcome.text))
+                self._start_command(request_id, outcome.text)
+                return
             self._to_idle()
-            if outcome.status != "heard":
-                self._ui.show(UiUpdate(request_id, State.IDLE, "notice", outcome.notice))
+            self._ui.show(UiUpdate(request_id, State.IDLE, "notice", outcome.notice))
+
+    def _start_command(self, request_id: str, heard: str) -> None:
+        token = CancelToken()
+        self._token = token
+        self._action = None
+        self._state = State.ROUTING
+        released_at = self._released_at
+        self._ui.show(UiUpdate(request_id, State.ROUTING, "state"))
+        self._actions.submit(lambda: self._run_command(request_id, heard, token, released_at))
+
+    def _run_command(
+        self, request_id: str, heard: str, token: CancelToken, released_at: float | None
+    ) -> None:
+        # Runs on the action thread, without the lock: a new press must get through.
+        try:
+            outcome = self._commands.run(
+                request_id,
+                heard,
+                token,
+                starting=lambda action: self._starting(request_id, action),
+                since_release_ms=lambda: self._elapsed_ms(released_at),
+            )
+        except Exception:  # noqa: BLE001 - a thread boundary: never leave the controller stuck
+            self._log.log(request_id, "failed", reason="action_error")
+            outcome = CommandOutcome("notice", NOTICE_ACTION_ERROR)
+        self._finish_command(request_id, outcome)
+
+    def _starting(self, request_id: str, action: Action) -> bool:
+        with self._lock:
+            if request_id != self._request_id:
+                return False
+            self._action = action
+            self._state = State.EXECUTING
+            self._ui.show(UiUpdate(request_id, State.EXECUTING, "state"))
+            return True
+
+    def _finish_command(self, request_id: str, outcome: CommandOutcome | None) -> None:
+        with self._lock:
+            if request_id != self._request_id or self._state in CAPTURING:
+                self._log.log(request_id, "late_result")
+                return
+            self._to_idle()
+            if outcome is not None:
+                self._ui.show(UiUpdate(request_id, State.IDLE, outcome.kind, outcome.text))
 
     def _on_audio(self, request_id: str, chunk: AudioChunk) -> None:
         # Runs on the audio thread. It must never take self._lock: stopping the
@@ -252,7 +327,12 @@ class Controller:
             return
         if self._state is State.LISTENING:
             self._stop_audio(request_id)
-        self._abort_provider(request_id)
+        if self._state in CAPTURING:
+            self._abort_provider(request_id)
+        else:
+            self._token.cancel()
+            self._stopped_notice = stopped_message(self._token, self._action)
+            notice = notice or self._stopped_notice
         self._log.log(request_id, "cancelled", reason=reason)
         self._to_idle()
         if notice is not None:

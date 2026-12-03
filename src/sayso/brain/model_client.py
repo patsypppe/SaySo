@@ -1,4 +1,4 @@
-"""One question to an OpenAI-compatible chat model. Standard library only.
+"""One request to an OpenAI-compatible chat model with tools. Standard library only.
 
 The key goes only to the configured address: redirects are not followed. Error
 messages never repeat anything the server said.
@@ -12,7 +12,7 @@ from typing import Any, Protocol
 from sayso.safety import is_safe_base_url
 
 MAX_REPLY_BYTES = 1_000_000
-MAX_OUTPUT_TOKENS = 800  # room for models that think before answering
+MAX_OUTPUT_TOKENS = 2000  # room for models that think before answering
 USER_AGENT = "sayso"
 
 UNREACHABLE = "Could not reach the model."
@@ -59,13 +59,15 @@ class ModelClient:
         self._timeout_s = timeout_s
         self._opener = opener or urllib.request.build_opener(NoRedirect)
 
-    def ask(self, system: str, user: str) -> str:
+    def chat(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> tuple[dict[str, Any], str]:
+        """The assistant message, unchanged, and why the model stopped."""
         body = {
             "model": self._model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto",
             "temperature": 0,
             "max_tokens": MAX_OUTPUT_TOKENS,
         }
@@ -78,7 +80,7 @@ class ModelClient:
                 "User-Agent": USER_AGENT,
             },
         )
-        return _text_of(self._send(request))
+        return _message_of(self._send(request))
 
     def _send(self, request: urllib.request.Request) -> bytes:
         # "from None": the original error may carry the address, headers or server text.
@@ -96,14 +98,19 @@ class ModelClient:
             raise ModelError(UNREACHABLE) from None
 
 
-def _text_of(raw: bytes) -> str:
+def _message_of(raw: bytes) -> tuple[dict[str, Any], str]:
     try:
         if len(raw) > MAX_REPLY_BYTES:
             raise ValueError("too large")
         choice = json.loads(raw)["choices"][0]
-        content = choice["message"]["content"]
-        if choice.get("finish_reason") == "length" or not isinstance(content, str):
-            raise ValueError("no complete answer")
+        message, reason = choice["message"], choice["finish_reason"]
+        calls = message.get("tool_calls") or []
+        if not isinstance(message, dict) or not isinstance(reason, str):
+            raise ValueError("not a message")
+        if not isinstance(calls, list) or not all(isinstance(call, dict) for call in calls):
+            raise ValueError("bad tool calls")
+        if not all(isinstance(call.get("function"), dict) for call in calls):
+            raise ValueError("bad tool call")
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
         raise ModelError(BAD_ANSWER) from None
-    return content
+    return message, reason

@@ -2,11 +2,10 @@
 
 A macOS menu bar app: hold a hotkey, say what you want, release, and it does it.
 
-Status: Milestone 2. Holding right Option and speaking runs the fixed commands: open,
-switch to and quit apps, browser tabs, saved sites, Google search, scrolling and typing.
-Speech is recognised on your Mac. Other wording can be understood by a model you set up
-(see [the checks](docs/manual-checks/milestone-3-wording.md)); it can only pick one of these
-commands. There is no multi-step AI agent yet. It acts without asking you to confirm.
+Status: Milestone 3 in progress. Exact commands run on your Mac at once. Anything else goes to
+an agent on your own model, which can open apps, press keys, use menus, click, type and check
+the screen (see [the checks](docs/manual-checks/milestone-3-agent.md)). It acts without asking
+you to confirm. Terminals and password fields are off limits.
 
 ## Build and run
 

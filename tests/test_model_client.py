@@ -26,26 +26,35 @@ class Opener:
         return io.BytesIO(raw)
 
 
-def answer(text: str) -> dict[str, object]:
-    return {"choices": [{"finish_reason": "stop", "message": {"content": text}}]}
+MESSAGES = [{"role": "system", "content": "s"}, {"role": "user", "content": "go right"}]
+TOOLS = [{"type": "function", "function": {"name": "finish"}}]
+
+
+def answer(text: str, **extra: object) -> dict[str, object]:
+    message = {"role": "assistant", "content": text, **extra}
+    return {"choices": [{"finish_reason": "stop", "message": message}]}
+
+
+def ask(target: ModelClient) -> object:
+    return target.chat(MESSAGES, TOOLS)
 
 
 def client(opener: Opener, base: str = BASE) -> ModelClient:
     return ModelClient(base, "glm-5.3-flash", KEY, timeout_s=15.0, opener=opener)
 
 
-def test_sends_the_prompt_and_returns_the_answer() -> None:
-    opener = Opener(answer("next tab"))
-    assert client(opener, BASE + "/").ask("SYSTEM", "go right") == "next tab"
+def test_sends_history_and_tools_and_returns_the_message_unchanged() -> None:
+    opener = Opener(answer("ok", extra_field="kept"))
+    message, reason = ask(client(opener, BASE + "/"))
+    assert message == {"role": "assistant", "content": "ok", "extra_field": "kept"}
+    assert reason == "stop"
     request = opener.requests[0]
     assert request.full_url == BASE + "/chat/completions"
     assert request.get_header("Authorization") == f"Bearer {KEY}"
     body = json.loads(request.data)
     assert body["model"] == "glm-5.3-flash" and body["temperature"] == 0
-    assert body["messages"] == [
-        {"role": "system", "content": "SYSTEM"},
-        {"role": "user", "content": "go right"},
-    ]
+    assert body["messages"] == MESSAGES and body["tools"] == TOOLS
+    assert body["tool_choice"] == "auto"
     assert opener.timeouts == [15.0]
 
 
@@ -84,7 +93,7 @@ def http_error(code: int) -> urllib.error.HTTPError:
 )
 def test_failures_have_short_messages_without_details(error: Exception, part: str) -> None:
     with pytest.raises(ModelError) as caught:
-        client(Opener(error=error)).ask("s", "u")
+        ask(client(Opener(error=error)))
     message = str(caught.value)
     assert part in message
     assert "SECRET" not in message and KEY not in message
@@ -97,15 +106,18 @@ def test_failures_have_short_messages_without_details(error: Exception, part: st
         b"not json",
         {},
         {"choices": []},
-        {"choices": [{"message": {"content": None}}]},
-        {"choices": [{"finish_reason": "length", "message": {"content": "next"}}]},
+        {"choices": [{"finish_reason": "stop", "message": "text"}]},
+        {"choices": [{"message": {"content": "x"}}]},
+        {"choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": "x"}}]},
+        {"choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": [{}]}}]},
         b"x" * 2_000_000,
     ],
-    ids=["not-json", "empty", "no-choices", "no-text", "cut-off", "huge"],
+    ids=["not-json", "empty", "no-choices", "not-message", "no-reason", "bad-calls",
+         "no-function", "huge"],
 )
 def test_unreadable_answers_are_errors(reply: object) -> None:
     with pytest.raises(ModelError, match="read"):
-        client(Opener(reply)).ask("s", "u")
+        ask(client(Opener(reply)))
 
 
 def test_the_key_is_not_shown_when_printed() -> None:

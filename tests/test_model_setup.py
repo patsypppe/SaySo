@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from sayso.model_setup import SetupError, build_rephraser, import_env
+from sayso.model_setup import SetupError, build_model, import_env
 from sayso.storage.config import Config, load_config, save_config
 from sayso.storage.keys import ACCOUNT, SERVICE, KeyStore, KeyStoreError
 
@@ -88,16 +88,16 @@ def test_key_store_wraps_errors() -> None:
 
 
 def test_no_base_url_means_no_model() -> None:
-    assert build_rephraser(Config(), KeyStore(FakeKeychain(RuntimeError("not read")))) is None
+    assert build_model(Config(), KeyStore(FakeKeychain(RuntimeError("not read")))) is None
 
 
 def test_model_is_built_from_config_and_keychain() -> None:
     keychain = FakeKeychain()
     config = Config(agent_base_url="https://x.org/v1", agent_model="m")
     with pytest.raises(SetupError, match="key"):
-        build_rephraser(config, KeyStore(keychain))
+        build_model(config, KeyStore(keychain))
     keychain.set_password(SERVICE, ACCOUNT, KEY)
-    assert build_rephraser(config, KeyStore(keychain)) is not None
+    assert build_model(config, KeyStore(keychain)) is not None
 
 
 @pytest.mark.parametrize("url", ["http://x.org", "nonsense", 5])

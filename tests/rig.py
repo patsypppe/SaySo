@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sayso.actions.executor import Executor
-from sayso.brain.rephrase import Rephraser
+from sayso.brain.agent import Agent
 from sayso.brain.router import RouteContext
 from sayso.controller import Controller, TranscriptSink
 from sayso.models import AppInfo
@@ -64,7 +64,7 @@ def make_rig(
     audio: FakeAudioSource | None = None,
     transcripts: TranscriptSink | None = None,
     backend: FakeBackend | None = None,
-    rephraser: Rephraser | None = None,
+    agent: Agent | None = None,
 ) -> Rig:
     clock = FakeClock()
     the_provider = provider or RecordingProvider()
@@ -98,7 +98,7 @@ def make_rig(
         executor=Executor(the_backend, clock, the_config),
         context=context,
         actions=actions,
-        rephraser=rephraser,
+        agent=agent,
     )
     return Rig(
         controller, clock, the_provider, the_audio, ui, background, log_path, the_config,

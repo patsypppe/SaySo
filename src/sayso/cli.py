@@ -12,7 +12,8 @@ from pathlib import Path
 from sayso.brain.apps import scan_apps
 from sayso.brain.model_client import ModelError
 from sayso.brain.router import RouteContext, route
-from sayso.model_setup import SetupError, build_rephraser, import_env
+from sayso.brain.tools import TOOLS
+from sayso.model_setup import SetupError, build_model, import_env
 from sayso.scoring import run as run_score
 from sayso.storage.config import default_config_path, load_config
 from sayso.storage.keys import default_key_store
@@ -41,15 +42,16 @@ def setup_model(env_path: Path) -> str:
     keys = default_key_store()
     import_env(env_path, default_config_path(), keys)
     config = load_config(default_config_path()).config
-    rephraser = build_rephraser(config, keys)
-    assert rephraser is not None
+    model = build_model(config, keys)
+    assert model is not None
     try:
-        answer = rephraser.suggest(CHECK_PHRASE, default_context())
+        message, _ = model.chat([{"role": "user", "content": CHECK_PHRASE}], TOOLS)
     except ModelError as error:
         raise SetupError(f"saved, but the test question failed. {error}") from None
+    called = [call["function"].get("name") for call in message.get("tool_calls") or []]
     return (
         f"Saved: the key is in the Keychain; {config.agent_model} is set.\n"
-        f'Test: "{CHECK_PHRASE}" -> {answer or "NONE"}'
+        f"Test: the model answered{': ' + ', '.join(map(str, called)) if called else ''}."
     )
 
 

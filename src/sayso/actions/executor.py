@@ -88,6 +88,10 @@ class Executor:
         self._clock = clock
         self._config = config
 
+    @property
+    def backend(self) -> ActionBackend:
+        return self._backend
+
     def run(self, action: Action, token: CancelToken) -> ActionResult:
         handlers: dict[ActionName, Callable[[Action, CancelToken], ActionResult]] = {
             ActionName.OPEN_APP: self._open,

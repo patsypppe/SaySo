@@ -89,3 +89,18 @@ class FocusedField:
     subrole: str
     settable: bool
     handle: object = field(default=None, compare=False, repr=False)
+    label: str = ""  # the field's accessible name, used to spot terminals
+
+
+@dataclass(frozen=True)
+class ScreenElement:
+    role: str
+    label: str
+    value: str
+    handle: object = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class Screen:
+    title: str
+    elements: tuple[ScreenElement, ...]

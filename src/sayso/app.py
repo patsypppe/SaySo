@@ -11,11 +11,12 @@ from PyObjCTools import AppHelper
 from sayso.action_thread import ActionThread
 from sayso.actions.backend_mac import MacBackend
 from sayso.actions.executor import Executor
+from sayso.brain.agent import Agent
 from sayso.brain.apps import AppCache
 from sayso.clock import SystemClock
 from sayso.command import context_from
 from sayso.controller import Controller, State, UiUpdate
-from sayso.model_setup import SetupError, build_rephraser
+from sayso.model_setup import SetupError, build_model
 from sayso.runner import Runner
 from sayso.storage.config import default_config_path, load_config
 from sayso.storage.eventlog import EventLog, default_log_path
@@ -109,9 +110,10 @@ def run() -> int:
     backend = MacBackend()
     actions = ActionThread(on_error=lambda: controller.on_internal_error())
     actions.start()
-    rephraser, model_problem = None, None
+    agent, model_problem = None, None
     try:
-        rephraser = build_rephraser(config, default_key_store())
+        model = build_model(config, default_key_store())
+        agent = None if model is None else Agent(model, config)
     except SetupError as error:
         log.log(None, "failed", reason="model_setup")
         model_problem = f"Only exact commands work: {error}."
@@ -127,7 +129,7 @@ def run() -> int:
         executor=Executor(backend, clock, config),
         context=context_from(config, lambda: apps.apps, backend),
         actions=actions,
-        rephraser=rephraser,
+        agent=agent,
     )
     runner = Runner(controller, HotkeyTranslator(spec))
     runner.start()

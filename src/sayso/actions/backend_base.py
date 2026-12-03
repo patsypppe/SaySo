@@ -7,7 +7,7 @@ executor and safety.py, so it is tested without a Mac.
 from typing import Protocol
 
 from sayso.actions.keys import Shortcut
-from sayso.models import AppInfo, FocusedField
+from sayso.models import AppInfo, FocusedField, Screen
 
 
 class BackendError(Exception):
@@ -54,3 +54,15 @@ class ActionBackend(Protocol):
     def insert_text(self, field: FocusedField, text: str) -> bool:
         """Insert at the cursor. True only if the text was then seen in the field."""
         ...
+
+    def menu_items(self, app: AppInfo) -> list[tuple[str, ...]]:
+        """The app's menu items as paths such as ("File", "Save")."""
+        ...
+
+    def choose_menu(self, app: AppInfo, path: tuple[str, ...]) -> None: ...
+
+    def read_screen(self, app: AppInfo) -> Screen:
+        """The front window's title and elements. Never reads secure fields."""
+        ...
+
+    def press_element(self, handle: object) -> None: ...

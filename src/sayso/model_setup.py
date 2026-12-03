@@ -4,7 +4,6 @@ from dataclasses import replace
 from pathlib import Path
 
 from sayso.brain.model_client import ModelClient
-from sayso.brain.rephrase import Rephraser
 from sayso.safety import is_safe_base_url
 from sayso.storage.config import Config, load_config, save_config
 from sayso.storage.keys import KeyStore, KeyStoreError
@@ -56,7 +55,7 @@ def import_env(env_path: Path, config_path: Path, keys: KeyStore) -> None:
         raise SetupError("could not save config.json") from None
 
 
-def build_rephraser(config: Config, keys: KeyStore) -> Rephraser | None:
+def build_model(config: Config, keys: KeyStore) -> ModelClient | None:
     """None when no model is set up. SetupError when it is set up but cannot be used."""
     if not config.agent_base_url:
         return None
@@ -66,11 +65,6 @@ def build_rephraser(config: Config, keys: KeyStore) -> Rephraser | None:
         raise SetupError(str(error)) from None
     if not key:
         raise SetupError("no model key is saved in the Keychain")
-    return Rephraser(
-        ModelClient(
-            config.agent_base_url,
-            config.agent_model,
-            key,
-            timeout_s=config.agent_request_timeout_s,
-        )
+    return ModelClient(
+        config.agent_base_url, config.agent_model, key, timeout_s=config.agent_request_timeout_s
     )

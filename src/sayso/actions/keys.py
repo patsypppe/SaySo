@@ -18,14 +18,42 @@ class Shortcut:
 
 KEY_CODES: Mapping[str, int] = MappingProxyType(
     {
-        "t": 17, "w": 13, "tab": 48,
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+        "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32,
+        "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
         "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25,
+        "0": 29, "=": 24, "-": 27, "]": 30, "[": 33, "'": 39, ";": 41, "\\": 42, ",": 43,
+        "/": 44, ".": 47, "`": 50,
+        "return": 36, "tab": 48, "space": 49, "delete": 51, "escape": 53,
+        "forwarddelete": 117, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+        "left": 123, "right": 124, "down": 125, "up": 126,
+        "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98,
+        "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
     }  # fmt: skip
 )
 # CGEventFlags (CGEventTypes.h).
 MODIFIER_FLAGS: Mapping[str, int] = MappingProxyType(
-    {"command": 0x100000, "control": 0x40000, "shift": 0x20000}
+    {"command": 0x100000, "control": 0x40000, "shift": 0x20000, "option": 0x80000}
 )
+_MODIFIER_NAMES = {
+    "cmd": "command", "command": "command", "ctrl": "control", "control": "control",
+    "shift": "shift", "option": "option", "opt": "option", "alt": "option",
+}  # fmt: skip
+_KEY_NAMES = {
+    "enter": "return", "esc": "escape", "plus": "=", "minus": "-", "backspace": "delete",
+    "spacebar": "space", "comma": ",", "period": ".", "slash": "/",
+}  # fmt: skip
+
+
+def parse_keys(text: str) -> Shortcut | None:
+    """Turn "cmd+shift+p" into a Shortcut, or None if it is not exactly one key with modifiers."""
+    parts = [part.strip() for part in text.casefold().split("+")]
+    *modifiers, key = parts
+    key = _KEY_NAMES.get(key, key)
+    if key not in KEY_CODES or any(name not in _MODIFIER_NAMES for name in modifiers):
+        return None
+    return Shortcut(key, tuple(_MODIFIER_NAMES[name] for name in modifiers))
+
 
 _FIXED: Mapping[ActionName, Shortcut] = MappingProxyType(
     {

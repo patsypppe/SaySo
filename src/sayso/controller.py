@@ -17,9 +17,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, Protocol
 
-from sayso.actions.describe import phrase
 from sayso.actions.executor import CancelToken, Executor
-from sayso.brain.rephrase import Rephraser
+from sayso.brain.agent import Agent
 from sayso.brain.router import RouteContext
 from sayso.clock import Clock
 from sayso.command import (
@@ -28,7 +27,6 @@ from sayso.command import (
     CommandRunner,
     stopped_message,
 )
-from sayso.models import Action
 from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
 from sayso.voice.audio_base import AudioChunk, AudioError, AudioSource
@@ -104,7 +102,7 @@ class Controller:
         actions: Background,
         new_id: Callable[[], str] = _default_id,
         transcripts: TranscriptSink | None = None,
-        rephraser: Rephraser | None = None,
+        agent: Agent | None = None,
     ) -> None:
         self._clock = clock
         self._provider = provider
@@ -115,12 +113,10 @@ class Controller:
         self._background = background
         self._new_id = new_id
         self._transcripts = transcripts
-        self._commands = CommandRunner(
-            context, executor, log, rephraser, config.agent_request_timeout_s
-        )
+        self._commands = CommandRunner(context, executor, log, agent)
         self._actions = actions
         self._token = CancelToken()
-        self._action: Action | None = None
+        self._step = ""
         self._stopped_notice: str | None = None
         self._lock = threading.RLock()
         self._state = State.IDLE
@@ -274,7 +270,7 @@ class Controller:
     def _start_command(self, request_id: str, heard: str) -> None:
         token = CancelToken()
         self._token = token
-        self._action = None
+        self._step = ""
         self._state = State.ROUTING
         released_at = self._released_at
         self._ui.show(UiUpdate(request_id, State.ROUTING, "state"))
@@ -289,7 +285,7 @@ class Controller:
                 request_id,
                 heard,
                 token,
-                starting=lambda action: self._starting(request_id, action),
+                starting=lambda step: self._starting(request_id, step),
                 since_release_ms=lambda: self._elapsed_ms(released_at),
                 thinking=lambda: self._thinking(request_id),
             )
@@ -306,13 +302,13 @@ class Controller:
             self._ui.show(UiUpdate(request_id, State.THINKING, "state"))
             return True
 
-    def _starting(self, request_id: str, action: Action) -> bool:
+    def _starting(self, request_id: str, step: str) -> bool:
         with self._lock:
             if request_id != self._request_id:
                 return False
-            self._action = action
+            self._step = step
             self._state = State.EXECUTING
-            self._ui.show(UiUpdate(request_id, State.EXECUTING, "state", phrase(action)))
+            self._ui.show(UiUpdate(request_id, State.EXECUTING, "state", step))
             return True
 
     def _finish_command(self, request_id: str, outcome: CommandOutcome | None) -> None:
@@ -346,7 +342,7 @@ class Controller:
             self._abort_provider(request_id)
         else:
             self._token.cancel()
-            self._stopped_notice = stopped_message(self._token, self._action)
+            self._stopped_notice = stopped_message(self._token, self._step)
             notice = notice or self._stopped_notice
         self._log.log(request_id, "cancelled", reason=reason)
         self._to_idle()

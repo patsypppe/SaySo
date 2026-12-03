@@ -3,28 +3,26 @@
 Runs on the action thread and holds no locks.
 """
 
-import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from sayso.actions.agent_actions import AgentActions
 from sayso.actions.backend_base import ActionBackend
 from sayso.actions.describe import describe, phrase
 from sayso.actions.executor import CancelToken, Executor
+from sayso.brain.agent import Agent
 from sayso.brain.apps import merge_apps
-from sayso.brain.model_client import BAD_ANSWER, TOO_SLOW, ModelError
-from sayso.brain.rephrase import Rephraser, accept
 from sayso.brain.router import RouteContext, route
-from sayso.models import Action, AppInfo, RouteResult
+from sayso.brain.tools import TOOLS
+from sayso.models import AppInfo
 from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
 
 NOT_SUPPORTED = "Not supported yet. Only the fixed commands work so far."
 NOTICE_ACTION_ERROR = "Something went wrong while doing that."
 NOTHING_RAN = "Stopped. Nothing had run yet."
-NOT_A_COMMAND = "That is not something SaySo can do yet."
-MODEL_POLL_S = 0.02
+TOOL_NAMES = frozenset(tool["function"]["name"] for tool in TOOLS)
 
 
 @dataclass(frozen=True)
@@ -55,8 +53,7 @@ class CommandRunner:
     context: Callable[[], RouteContext]
     executor: Executor
     log: EventLog
-    rephraser: Rephraser | None = None
-    model_timeout_s: float = 15.0
+    agent: Agent | None = None
 
     def run(
         self,
@@ -64,7 +61,7 @@ class CommandRunner:
         heard: str,
         token: CancelToken,
         *,
-        starting: Callable[[Action], bool],
+        starting: Callable[[str], bool],
         since_release_ms: Callable[[], int],
         thinking: Callable[[], bool] = lambda: True,
     ) -> CommandOutcome | None:
@@ -72,18 +69,16 @@ class CommandRunner:
         context = self.context()
         routed = route(heard, context)
         self.log.log(request_id, "route", status=routed.status)
-        if routed.status == "no_match" and self.rephraser is not None:
-            if not thinking():
-                return None
-            understood = self._understand(request_id, heard, context, token)
-            if not isinstance(understood, RouteResult):
-                return understood
-            routed = understood
+        if routed.status == "no_match" and self.agent is not None:
+            return self._run_agent(
+                request_id, heard, context, token,
+                starting=starting, since_release_ms=since_release_ms, thinking=thinking,
+            )
         if routed.status != "matched":
             return CommandOutcome("notice", f'"{heard}": {routed.reason or NOT_SUPPORTED}')
         outcome = None
         for action in routed.actions:
-            if not starting(action):
+            if not starting(phrase(action)):
                 return None
             self.log.log(
                 request_id, "action_start", action=action.name, duration_ms=since_release_ms()
@@ -98,58 +93,44 @@ class CommandRunner:
                 break
         return outcome
 
-    def _understand(
-        self, request_id: str, heard: str, context: RouteContext, token: CancelToken
-    ) -> RouteResult | CommandOutcome | None:
-        """Ask the model. A route to run, a notice to show, or None if cancelled."""
-        started = time.monotonic()
-        answer = self._ask(heard, context, token)
-        if answer is None:
+    def _run_agent(
+        self,
+        request_id: str,
+        heard: str,
+        context: RouteContext,
+        token: CancelToken,
+        *,
+        starting: Callable[[str], bool],
+        since_release_ms: Callable[[], int],
+        thinking: Callable[[], bool],
+    ) -> CommandOutcome | None:
+        assert self.agent is not None
+        actions = AgentActions(
+            self.executor.backend, self.executor, context.apps, dict(context.aliases)
+        )
+
+        def begin_step(tool: str, step: str) -> bool:
+            # The tool name comes from the model, so only known names are logged.
+            known = tool if tool in TOOL_NAMES else "unknown"
+            self.log.log(request_id, "action_start", action=known, duration_ms=since_release_ms())
+            return starting(step)
+
+        outcome = self.agent.run(heard, actions, token, thinking=thinking, starting=begin_step)
+        if outcome is None:
             return None
-        command, problem = answer
-        routed = None if problem else accept(command, heard, context)
-        status = "error" if problem else "matched" if routed else "none"
-        took = round((time.monotonic() - started) * 1000)
-        self.log.log(request_id, "rephrase", status=status, duration_ms=took)
-        if routed is None:
-            return CommandOutcome("notice", f'"{heard}": {problem or NOT_A_COMMAND}')
-        return routed
-
-    def _ask(
-        self, heard: str, context: RouteContext, token: CancelToken
-    ) -> tuple[str | None, str | None] | None:
-        """(command, problem), or None once cancelled.
-
-        The call runs on its own thread so a new press never waits for it. An
-        abandoned call finishes by itself and its answer is thrown away.
-        """
-        rephraser = self.rephraser
-        assert rephraser is not None
-        answers: list[tuple[str | None, str | None]] = []
-        done = threading.Event()
-
-        def call() -> None:
-            try:
-                answers.append((rephraser.suggest(heard, context), None))
-            except ModelError as error:
-                answers.append((None, str(error)))
-            except Exception:  # noqa: BLE001 - a thread boundary; details may hold the words
-                answers.append((None, BAD_ANSWER))
-            finally:
-                done.set()
-
-        threading.Thread(target=call, daemon=True, name="sayso-model").start()
-        give_up_at = time.monotonic() + self.model_timeout_s
-        while not done.wait(MODEL_POLL_S):
-            if token.cancelled:
-                return None
-            if time.monotonic() >= give_up_at:
-                return None, TOO_SLOW
-        return None if token.cancelled else answers[0]
+        self.log.log(
+            request_id,
+            "agent_done",
+            status="ok" if outcome.ok else "failed",
+            duration_ms=since_release_ms(),
+        )
+        if outcome.ok:
+            return CommandOutcome("result", outcome.message)
+        return CommandOutcome("notice", f'"{heard}": {outcome.message}')
 
 
-def stopped_message(token: CancelToken, action: Action | None) -> str:
+def stopped_message(token: CancelToken, step: str) -> str:
     """What to say after cancelling: what had already been sent, if anything."""
-    if action is not None and token.acted:
-        return f"Stopped. Already sent: {phrase(action)}."
+    if step and token.acted:
+        return f"Stopped. Already sent: {step}."
     return NOTHING_RAN

@@ -77,8 +77,52 @@ def field_block_reason(field: FocusedField | None) -> str | None:
         return "No text field has the cursor."
     if field.subrole == SECURE_SUBROLE:
         return "SaySo does not type into password fields."
+    if is_terminal_field(field):
+        return "SaySo does not type into terminals."
     if field.role not in TEXT_ROLES or not field.settable:
         return "The cursor is not in a text field SaySo can type into."
+    return None
+
+
+def is_terminal_field(field: FocusedField) -> bool:
+    """A terminal inside another app, such as VS Code's. Not airtight."""
+    return field.label.strip().casefold().startswith("terminal")
+
+
+def press_block_reason(
+    front: AppInfo | None,
+    intended_id: str | None,
+    key: str,
+    modifiers: tuple[str, ...],
+    secure_input: bool,
+    field: FocusedField | None,
+) -> str | None:
+    """Rules for any key press the model asks for."""
+    if secure_input or (field is not None and field.subrole == SECURE_SUBROLE):
+        return "A password field is active. SaySo does not press keys there."
+    if field is not None and is_terminal_field(field):
+        return "SaySo does not press keys in terminals."
+    if refused := keys_block_reason(front, intended_id):
+        return refused
+    held = set(modifiers)
+    if "control" in held and key == "`":
+        return "SaySo does not open terminals inside apps."
+    if "command" in held and key == "escape" and "option" in held:
+        return "SaySo never force quits."
+    if "command" in held and key == "q":
+        if held - {"command"}:
+            return "SaySo does not log out, lock or force quit."
+        return quit_block_reason(front) if front else None
+    return None
+
+
+def menu_block_reason(front: AppInfo, path: tuple[str, ...]) -> str | None:
+    words = path[-1].casefold()
+    top = path[0].casefold()
+    if top in ("apple", "terminal") or "force quit" in words:
+        return "SaySo does not use that menu item."
+    if words.startswith("quit"):
+        return quit_block_reason(front)
     return None
 
 

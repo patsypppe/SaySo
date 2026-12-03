@@ -1,10 +1,11 @@
 """Fake backends. Tests never touch the real Mac."""
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 
 from sayso.actions.keys import Shortcut
 from sayso.controller import UiUpdate
-from sayso.models import AppInfo, FocusedField
+from sayso.models import AppInfo, FocusedField, Screen
 from sayso.voice.stt_base import SpeechError
 
 
@@ -47,8 +48,12 @@ class FakeBackend:
         quits: bool = True,
         front_sequence: Sequence[AppInfo | None] = (),
         errors: Mapping[str, Exception] | None = None,
+        menus: Sequence[tuple[str, ...]] = (),
+        screen: Screen | None = None,
     ) -> None:
         self.front = front
+        self._menus = list(menus)
+        self._screen = screen or Screen("", ())
         self._running = {app.bundle_id: app for app in running}
         self._default_browser = default_browser
         self._control = control
@@ -132,6 +137,18 @@ class FakeBackend:
     def insert_text(self, field: FocusedField, text: str) -> bool:
         self._call("insert_text", text)
         return self._insert_ok
+
+    def menu_items(self, app: AppInfo) -> list[tuple[str, ...]]:
+        return list(self._menus)
+
+    def choose_menu(self, app: AppInfo, path: tuple[str, ...]) -> None:
+        self._call("choose_menu", path)
+
+    def read_screen(self, app: AppInfo) -> Screen:
+        return self._screen
+
+    def press_element(self, handle: object) -> None:
+        self._call("press_element", handle)
 
 
 class RecordingProvider:
@@ -244,3 +261,41 @@ class QueuedBackground:
         jobs, self.pending = self.pending, []
         for job in jobs:
             job()
+
+
+def call(tool: str, **arguments: object) -> dict[str, object]:
+    return {
+        "id": f"call-{tool}",
+        "type": "function",
+        "function": {"name": tool, "arguments": json.dumps(arguments)},
+    }
+
+
+def reply(*calls: dict[str, object]) -> dict[str, object]:
+    return {"role": "assistant", "content": None, "tool_calls": list(calls)}
+
+
+def say(text: str) -> dict[str, object]:
+    return {"role": "assistant", "content": text}
+
+
+class ScriptedModel:
+    """Returns the given replies in order."""
+
+    def __init__(self, *replies: dict[str, object]) -> None:
+        self._replies = list(replies)
+        self.requests: list[list[dict[str, object]]] = []
+        self.error: Exception | None = None
+        self.finish_reason: str | None = None
+        self.hook: Callable[[], None] = lambda: None
+
+    def chat(
+        self, messages: list[dict[str, object]], tools: list[dict[str, object]]
+    ) -> tuple[dict[str, object], str]:
+        self.requests.append(list(messages))
+        self.hook()
+        if self.error is not None:
+            raise self.error
+        message = self._replies.pop(0) if self._replies else say("")
+        usual = "tool_calls" if message.get("tool_calls") else "stop"
+        return message, self.finish_reason or usual

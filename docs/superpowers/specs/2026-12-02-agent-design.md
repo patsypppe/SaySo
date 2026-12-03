@@ -1,6 +1,6 @@
 # SaySo agent: plan fast, look when needed
 
-Date: 2026-12-02. Status: **waiting for the owner's go-ahead.**
+Date: 2026-12-02. Status: approved and built on 2026-12-02.
 
 ## Why
 

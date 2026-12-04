@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Protocol
 
+from sayso.brain.keepalive import KeepAliveOpener
 from sayso.safety import is_safe_base_url
 
 MAX_REPLY_BYTES = 1_000_000
@@ -41,6 +42,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # a redirect would send the key somewhere else
 
 
+def _default_opener() -> Opener:
+    if urllib.request.getproxies().get("https"):  # only urllib knows how to use a proxy
+        return urllib.request.build_opener(NoRedirect)
+    return KeepAliveOpener()
+
+
 class ModelClient:
     def __init__(
         self,
@@ -49,6 +56,7 @@ class ModelClient:
         key: str,
         *,
         timeout_s: float,
+        effort: str | None = None,
         opener: Opener | None = None,
     ) -> None:
         if not is_safe_base_url(base_url):
@@ -57,7 +65,8 @@ class ModelClient:
         self._model = model
         self._key = key
         self._timeout_s = timeout_s
-        self._opener = opener or urllib.request.build_opener(NoRedirect)
+        self.effort = effort  # how long the model may think before answering
+        self._opener = opener or _default_opener()
 
     def chat(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
@@ -71,6 +80,8 @@ class ModelClient:
             "temperature": 0,
             "max_tokens": MAX_OUTPUT_TOKENS,
         }
+        if self.effort:
+            body["reasoning_effort"] = self.effort
         request = urllib.request.Request(
             self._url,
             data=json.dumps(body).encode(),

@@ -106,3 +106,11 @@ def test_config_rejects_unsafe_model_addresses(tmp_path: Path, url: object) -> N
     path.write_text(json.dumps({"agent_base_url": url}), encoding="utf-8")
     result = load_config(path)
     assert result.warning is not None and result.config.agent_base_url == ""
+
+
+def test_the_model_gets_the_configured_effort() -> None:
+    keychain = FakeKeychain()
+    keychain.set_password(SERVICE, ACCOUNT, KEY)
+    config = Config(agent_base_url="https://x.org/v1", agent_model="m", agent_effort="high")
+    model = build_model(config, KeyStore(keychain))
+    assert model is not None and model.effort == "high"

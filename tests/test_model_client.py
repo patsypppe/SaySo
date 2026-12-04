@@ -128,3 +128,10 @@ def test_redirects_are_not_followed() -> None:
     from sayso.brain.model_client import NoRedirect
 
     assert NoRedirect().redirect_request(None, None, 302, "x", {}, "https://evil.example") is None
+
+
+@pytest.mark.parametrize(("effort", "sent"), [("low", "low"), (None, None)])
+def test_effort_is_sent_only_when_set(effort: str | None, sent: str | None) -> None:
+    opener = Opener(answer("ok"))
+    ask(ModelClient(BASE, "m", KEY, timeout_s=15.0, effort=effort, opener=opener))
+    assert json.loads(opener.requests[0].data).get("reasoning_effort") == sent

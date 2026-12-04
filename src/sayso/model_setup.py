@@ -66,5 +66,9 @@ def build_model(config: Config, keys: KeyStore) -> ModelClient | None:
     if not key:
         raise SetupError("no model key is saved in the Keychain")
     return ModelClient(
-        config.agent_base_url, config.agent_model, key, timeout_s=config.agent_request_timeout_s
+        config.agent_base_url,
+        config.agent_model,
+        key,
+        timeout_s=config.agent_request_timeout_s,
+        effort=config.agent_effort,
     )

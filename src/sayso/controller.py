@@ -20,6 +20,7 @@ from typing import Literal, Protocol
 from sayso.actions.executor import CancelToken, Executor
 from sayso.brain.agent import Agent
 from sayso.brain.router import RouteContext
+from sayso.brain.memory import Memory
 from sayso.clock import Clock
 from sayso.command import (
     NOTICE_ACTION_ERROR,
@@ -113,7 +114,7 @@ class Controller:
         self._background = background
         self._new_id = new_id
         self._transcripts = transcripts
-        self._commands = CommandRunner(context, executor, log, agent)
+        self._commands = CommandRunner(context, executor, log, agent, Memory(clock))
         self._actions = actions
         self._token = CancelToken()
         self._step = ""

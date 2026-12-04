@@ -79,10 +79,11 @@ class Agent:
         *,
         thinking: Callable[[], bool],
         starting: Callable[[str, str], bool],
+        earlier: str = "",
     ) -> AgentOutcome | None:
         """None if cancelled. `thinking` and `starting` return False once replaced."""
         try:
-            return self._loop(heard, actions, token, thinking, starting)
+            return self._loop(heard, actions, token, thinking, starting, earlier)
         except _Cancelled:
             return None
         except ModelError as error:
@@ -95,12 +96,13 @@ class Agent:
         token: CancelToken,
         thinking: Callable[[], bool],
         starting: Callable[[str, str], bool],
+        earlier: str,
     ) -> AgentOutcome:
         actions.begin(token)
         front = actions.front.name if actions.front else "unknown"
         names = ", ".join(list(dict.fromkeys(app.name for app in actions.apps))[:MAX_APP_NAMES])
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": SYSTEM.format(front=front, apps=names)},
+            {"role": "system", "content": SYSTEM.format(front=front, apps=names) + earlier},
             {"role": "user", "content": heard},
         ]
         deadline = time.monotonic() + self._config.agent_command_timeout_s

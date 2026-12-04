@@ -60,3 +60,18 @@ requests, starting with "open a new folder in VS Code".
 - `glm-5.3-flash` and `qwen3.8-27b` both support tool calling on this provider.
 - Claude's text box needs a window search (`actions/ax_search.py`).
 - Build on `ModelClient`, `Executor`, `CancelToken`, `safety.py`.
+
+## Speed (2026-12-02)
+
+SaySo now sends `agent_effort` ("low") as `reasoning_effort` and keeps the connection to the
+model open between rounds. Eight made-up requests, real model, pretend Mac: median 3.8 s
+before and 1.7 s after, total 28.9 s and 18.8 s, one run each. The model sometimes takes more
+rounds at low effort (saving an untitled file took 9). The service allows 60 requests per
+window (apparently a minute) and 4 at once; one command used about 5 requests.
+
+## Short memory (2026-12-02)
+
+So that "send it" has an "it", the last 5 commands from the past 2 minutes go to the model
+with the next request: the words said, the front app, the steps and whether they worked. Held
+in memory only. Fixed commands run on this Mac are included only when they worked, so words
+refused at a password box are never sent. This does mean typed words reach the model provider.

@@ -13,6 +13,7 @@ from sayso.actions.describe import describe, phrase
 from sayso.actions.executor import CancelToken, Executor
 from sayso.brain.agent import Agent
 from sayso.brain.apps import merge_apps
+from sayso.brain.memory import Memory
 from sayso.brain.router import RouteContext, route
 from sayso.brain.tools import TOOLS
 from sayso.models import AppInfo
@@ -54,6 +55,7 @@ class CommandRunner:
     executor: Executor
     log: EventLog
     agent: Agent | None = None
+    memory: Memory | None = None
 
     def run(
         self,
@@ -77,6 +79,7 @@ class CommandRunner:
         if routed.status != "matched":
             return CommandOutcome("notice", f'"{heard}": {routed.reason or NOT_SUPPORTED}')
         outcome = None
+        did: list[str] = []
         for action in routed.actions:
             if not starting(phrase(action)):
                 return None
@@ -84,6 +87,7 @@ class CommandRunner:
                 request_id, "action_start", action=action.name, duration_ms=since_release_ms()
             )
             result = self.executor.run(action, token)
+            did.append(phrase(action))
             self.log.log(request_id, "action_result", action=action.name, status=result.status)
             kind: Literal["result", "notice"] = (
                 "result" if result.status in ("verified", "sent_unconfirmed") else "notice"
@@ -91,7 +95,15 @@ class CommandRunner:
             outcome = CommandOutcome(kind, describe(action, result))
             if kind == "notice":
                 break
+        # Only what worked: words refused at a password box must never reach the model.
+        if outcome is not None and outcome.kind == "result":
+            self._remember(heard, context, did, ok=True)
         return outcome
+
+    def _remember(self, heard: str, context: RouteContext, did: list[str], *, ok: bool) -> None:
+        if self.memory is not None:
+            app = context.front_app.name if context.front_app else "unknown"
+            self.memory.add(heard, app, tuple(did), ok)
 
     def _run_agent(
         self,
@@ -109,13 +121,23 @@ class CommandRunner:
             self.executor.backend, self.executor, context.apps, dict(context.aliases)
         )
 
+        did: list[str] = []
+
         def begin_step(tool: str, step: str) -> bool:
+            did.append(step)
             # The tool name comes from the model, so only known names are logged.
             known = tool if tool in TOOL_NAMES else "unknown"
             self.log.log(request_id, "action_start", action=known, duration_ms=since_release_ms())
             return starting(step)
 
-        outcome = self.agent.run(heard, actions, token, thinking=thinking, starting=begin_step)
+        outcome = self.agent.run(
+            heard,
+            actions,
+            token,
+            thinking=thinking,
+            starting=begin_step,
+            earlier="" if self.memory is None else self.memory.summary(),
+        )
         if outcome is None:
             return None
         self.log.log(
@@ -124,6 +146,7 @@ class CommandRunner:
             status="ok" if outcome.ok else "failed",
             duration_ms=since_release_ms(),
         )
+        self._remember(heard, context, did, ok=outcome.ok)
         if outcome.ok:
             return CommandOutcome("result", outcome.message)
         return CommandOutcome("notice", f'"{heard}": {outcome.message}')

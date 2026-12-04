@@ -13,6 +13,10 @@ def lines(path: Path) -> list[dict[str, str]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
+def heard(path: Path) -> list[str]:
+    return [str(line["heard"]) for line in lines(path)]
+
+
 def test_disabled_store_writes_nothing(tmp_path: Path) -> None:
     path = tmp_path / "t.jsonl"
     TranscriptStore(path, lambda: False).add("open claude")
@@ -70,7 +74,7 @@ def test_controller_records_heard_and_empty_results_in_order(tmp_path: Path) -> 
     provider.text = ""
     rig.hold()
     rig.background.run_pending()
-    assert lines(path) == [{"heard": "open claude"}, {"heard": ""}]
+    assert heard(path) == ["open claude", ""]
 
 
 def test_controller_does_not_record_cancelled_presses(tmp_path: Path) -> None:
@@ -90,7 +94,7 @@ def test_controller_records_an_empty_line_when_no_final_arrives(tmp_path: Path) 
     rig.controller.tick()  # tail over, now waiting for the final
     rig.clock.sleep(2.0)
     rig.controller.tick()
-    assert lines(path) == [{"heard": ""}]
+    assert heard(path) == [""]
 
 
 def test_default_transcripts_path_is_in_application_support(

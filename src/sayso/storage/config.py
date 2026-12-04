@@ -33,6 +33,12 @@ class Site:
     url: str
 
 
+@dataclass(frozen=True)
+class Folder:
+    name: str
+    path: str
+
+
 def _default_sites() -> tuple[Site, ...]:
     urls = {
         "youtube": "https://www.youtube.com",
@@ -45,6 +51,8 @@ def _default_sites() -> tuple[Site, ...]:
 @dataclass(frozen=True)
 class Config:
     hotkey: str = "right_option"
+    listen_mode: str = "toggle"  # tap to start and stop; "hold" is press and hold
+    pause_s: float = 1.5  # in toggle mode, this long without new words runs them
     min_press_ms: int = 250
     audio_tail_ms: int = 150
     max_recording_s: float = 30.0
@@ -63,10 +71,26 @@ class Config:
     app_front_timeout_s: float = 10.0
     app_quit_timeout_s: float = 5.0
     agent_base_url: str = ""  # an OpenAI-compatible address; empty means no model
+    # What the owner lets SaySo do. See policy.py.
+    blocked_apps: tuple[str, ...] = ()
+    folders: tuple[Folder, ...] = ()
+    agent_enabled: bool = True
+    smart_pause: bool = True  # wait longer or less long depending on the words
+    screen_reading: bool = True
+    learn_corrections: bool = True  # "no, I meant X" teaches a name
+    custom_speech_model: bool = False  # experiment: Apple's recogniser taught your phrases
+    keep_history: bool = True  # the owner's words, on this Mac, for the History page
+    block_permanent_delete: bool = True
+    block_code_run: bool = True
+    saved_sites_only: bool = False
+    overlay_position: str = "bottom"  # or "top"
+    result_linger_s: float = 3.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "aliases", MappingProxyType(dict(self.aliases)))
         object.__setattr__(self, "sites", tuple(self.sites))
+        object.__setattr__(self, "blocked_apps", tuple(self.blocked_apps))
+        object.__setattr__(self, "folders", tuple(self.folders))
 
 
 @dataclass(frozen=True)
@@ -90,6 +114,15 @@ def _text(value: object) -> str:
     if not visible or not all(map(_is_visible_or_space, visible)):
         raise ValueError("expected text without hidden or control characters")
     return text
+
+
+clean_text = _text  # lessons.json keeps to the same rules
+
+
+def _listen_mode(value: object) -> str:
+    if value not in ("toggle", "hold"):
+        raise ValueError("expected toggle or hold")
+    return str(value)
 
 
 def _whole_number(minimum: int) -> Callable[[object], int]:
@@ -165,6 +198,42 @@ def _sites(value: object) -> tuple[Site, ...]:
     return sites
 
 
+def _flag(value: object) -> bool:
+    if type(value) is not bool:
+        raise ValueError("expected true or false")
+    return value
+
+
+def _position(value: object) -> str:
+    if value not in ("bottom", "top"):
+        raise ValueError("expected bottom or top")
+    return str(value)
+
+
+def _blocked_apps(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise ValueError("expected a list")  # noqa: TRY004
+    return tuple(dict.fromkeys(_text(item) for item in value))
+
+
+def _folder(value: object) -> Folder:
+    if not isinstance(value, dict) or set(value) != {"name", "path"}:
+        raise ValueError("a folder needs exactly name and path")
+    path = value["path"]
+    if not isinstance(path, str) or not path.startswith("/") or "\0" in path:
+        raise ValueError("a folder needs a full path")
+    return Folder(_text(value["name"]), path)
+
+
+def _folders(value: object) -> tuple[Folder, ...]:
+    if not isinstance(value, list):
+        raise ValueError("expected a list")  # noqa: TRY004
+    folders = tuple(_folder(item) for item in value)
+    if len({folder.name.casefold() for folder in folders}) != len(folders):
+        raise ValueError("two folders have the same name")
+    return folders
+
+
 VALIDATORS: Mapping[str, Callable[[object], object]] = MappingProxyType(
     {
         "hotkey": _text,
@@ -177,6 +246,8 @@ VALIDATORS: Mapping[str, Callable[[object], object]] = MappingProxyType(
         "agent_max_tool_calls": _whole_number(1),
         "agent_command_timeout_s": _seconds,
         "agent_request_timeout_s": _seconds,
+        "listen_mode": _listen_mode,
+        "pause_s": _seconds,
         "language": _text,
         "aliases": _aliases,
         "sites": _sites,
@@ -184,6 +255,19 @@ VALIDATORS: Mapping[str, Callable[[object], object]] = MappingProxyType(
         "app_front_timeout_s": _seconds,
         "app_quit_timeout_s": _seconds,
         "agent_base_url": _base_url,
+        "blocked_apps": _blocked_apps,
+        "folders": _folders,
+        "agent_enabled": _flag,
+        "smart_pause": _flag,
+        "screen_reading": _flag,
+        "keep_history": _flag,
+        "custom_speech_model": _flag,
+        "learn_corrections": _flag,
+        "block_permanent_delete": _flag,
+        "block_code_run": _flag,
+        "saved_sites_only": _flag,
+        "overlay_position": _position,
+        "result_linger_s": _seconds,
     }
 )
 
@@ -266,6 +350,8 @@ def save_config(config: Config, path: Path) -> None:
     data = {item.name: getattr(config, item.name) for item in fields(config)}
     data["aliases"] = dict(config.aliases)
     data["sites"] = [asdict(site) for site in config.sites]
+    data["folders"] = [asdict(folder) for folder in config.folders]
+    data["blocked_apps"] = list(config.blocked_apps)
     text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     encoded = text.encode("utf-8")
     if len(encoded) > MAX_FILE_BYTES:

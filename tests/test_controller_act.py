@@ -41,7 +41,7 @@ def test_matched_command_runs_after_release_and_shows_result(tmp_path: Path) -> 
     rig = say(tmp_path, "open notes")
     assert rig.controller.state is State.ROUTING
     rig.actions.run_pending()
-    assert rig.backend.changes() == ["activate"]
+    assert rig.backend.changes() == ["activate", "show_window"]
     assert texts(rig, "result") == ["Opened Notes."]
     assert rig.controller.state is State.IDLE
     states = [u.state for u in rig.ui.updates if u.kind == "state"]

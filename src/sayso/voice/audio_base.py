@@ -14,9 +14,14 @@ class AudioError(Exception):
 
 class AudioSource(Protocol):
     def start(
-        self, on_chunk: Callable[[AudioChunk], None], on_failure: Callable[[], None]
+        self,
+        on_chunk: Callable[[AudioChunk], None],
+        on_failure: Callable[[], None],
+        on_samples: Callable[[Any, float], None] | None = None,
     ) -> None:
         """Open the microphone. Raises AudioError.
+
+        on_samples gets a copy of each buffer's first channel (float32) and its rate.
 
         on_chunk and on_failure may run on any thread. on_failure is called if the
         microphone stops working while open (unplugged, device change).

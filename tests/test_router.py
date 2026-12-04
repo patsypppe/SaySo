@@ -6,7 +6,7 @@ import pytest
 
 from sayso.brain.router import RouteContext, route
 from sayso.models import Action, ActionName, AppInfo
-from sayso.storage.config import Config
+from sayso.storage.config import Config, Folder, Site
 
 CLAUDE = AppInfo("Claude", "com.anthropic.claudefordesktop", "/Applications/Claude.app")
 CHROME = AppInfo("Google Chrome", "com.google.Chrome", "/Applications/Google Chrome.app")
@@ -303,3 +303,52 @@ def test_named_browser_wins_over_the_front_app() -> None:
 )
 def test_tab_variations_that_must_not_match(text: str) -> None:
     assert route(text, CONTEXT).status == "no_match", text
+
+
+def _near(**changes: object) -> RouteContext:
+    apps = tuple(
+        AppInfo(name, f"id.{name}") for name in ("Claude", "Notes", "Clock", "Cloud Mounter")
+    )
+    site = Site("youtube", ("YouTube",), "https://www.youtube.com/")
+    values: dict[str, object] = {"apps": apps, "aliases": {}, "sites": (site,)} | changes
+    return RouteContext(**values)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("words", ["open cloud", "switch to cloud"])
+def test_a_clear_near_name_is_opened_and_said(words: str) -> None:
+    result = route(words, _near())
+    assert result.status == "matched" and result.actions[0].args["name"] == "Claude"
+    assert result.note == 'heard "cloud"'
+
+
+def test_a_near_site_or_folder_name_works_too() -> None:
+    assert route("open you tube", _near()).actions[0].name is ActionName.OPEN_SITE
+    folder = Folder("Projects", "/Users/x/Projects")
+    result = route("open project", _near(folders=(folder,)))
+    assert result.actions[0].name is ActionName.OPEN_FOLDER
+
+
+def test_names_that_are_close_to_two_things_are_asked_about() -> None:
+    context = _near(apps=(AppInfo("Claude", "a"), AppInfo("Clawed", "b")), sites=())
+    result = route("open cloud", context)
+    assert result.status == "ambiguous"
+    assert {choice.label for choice in result.choices} == {"Claude", "Clawed"}
+    assert result.reason == "Did you mean Claude or Clawed?"
+
+
+def test_an_app_and_a_site_that_both_fit_are_asked_about() -> None:
+    context = _near(apps=(AppInfo("Mail", "a"),), sites=(Site("m", ("Maill",), "https://m.x"),))
+    assert route("open mails", context).status == "ambiguous"
+
+
+def test_quitting_is_never_guessed() -> None:
+    result = route("quit cloud", _near())
+    assert result.status == "ambiguous" and not result.actions
+    assert result.reason == 'No app is called "cloud". To quit, say its full name.'
+    assert route("close the window", _near()).status == "no_match"
+
+
+def test_exact_names_win_and_fuzzy_can_be_left_off() -> None:
+    assert route("open clock", _near()).note == ""
+    assert route("open cloud", _near(), fuzzy=False).status == "no_match"
+    assert route("new tab in crome", _near(apps=(CHROME,))).status == "no_match"

@@ -7,7 +7,7 @@ executor and safety.py, so it is tested without a Mac.
 from typing import Protocol
 
 from sayso.actions.keys import Shortcut
-from sayso.models import AppInfo, FocusedField, Screen
+from sayso.models import AppInfo, FocusedField, FrontDetails, Screen
 
 
 class BackendError(Exception):
@@ -35,11 +35,27 @@ class ActionBackend(Protocol):
         """A second way to bring a running app forward."""
         ...
 
+    def show_window(self, app: AppInfo) -> None:
+        """Put a running app's window on screen, above the others. Best effort."""
+        ...
+
+    def window_in_view(self, app: AppInfo) -> bool:
+        """The owner can see one of the app's windows right now."""
+        ...
+
+    def press_dock_icon(self, app: AppInfo) -> None:
+        """The same as clicking the app in the Dock, which macOS always honours."""
+        ...
+
     def quit(self, app: AppInfo) -> None:
         """A normal quit request. Never a forced one."""
         ...
 
     def open_url(self, url: str) -> None: ...
+
+    def open_folder(self, path: str, app: AppInfo | None) -> None:
+        """Open a folder in Finder, or in the given app. Refuses anything not a folder."""
+        ...
 
     def press(self, shortcut: Shortcut) -> None: ...
 
@@ -53,6 +69,10 @@ class ActionBackend(Protocol):
 
     def insert_text(self, field: FocusedField, text: str) -> bool:
         """Insert at the cursor. True only if the text was then seen in the field."""
+        ...
+
+    def front_details(self, app: AppInfo) -> FrontDetails:
+        """Title, focused control and selected text, read quickly. Never wakes the app."""
         ...
 
     def menu_items(self, app: AppInfo) -> list[tuple[str, ...]]:

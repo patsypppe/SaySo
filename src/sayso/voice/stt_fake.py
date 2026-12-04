@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from sayso.clock import Clock
+from sayso.voice.heard import Heard
 from sayso.voice.stt_base import InterimCallback, SpeechError, SpeechTimeout
 
 EVENT_TYPES = ("interim", "final")
@@ -95,7 +96,7 @@ class FakeSpeechProvider:
         self._generation += 1
         self._request_id = None
 
-    def finish(self, request_id: str) -> str:
+    def finish(self, request_id: str) -> Heard:
         self._require_active(request_id)
         generation = self._generation
         began = self._clock.monotonic()
@@ -105,7 +106,7 @@ class FakeSpeechProvider:
             self._require_same_request(generation)
             if event.type == "final":
                 self._request_id = None
-                return event.text
+                return Heard(event.text)
             if self.on_interim is not None:
                 self.on_interim(request_id, event.text)
                 self._require_same_request(generation)

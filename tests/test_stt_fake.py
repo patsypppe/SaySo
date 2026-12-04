@@ -33,7 +33,7 @@ def test_replays_with_timing_and_request_id():
         on_interim=lambda rid, text: seen.append((rid, text, clock.monotonic())),
     )
     stt.send("r1", b"ab")
-    assert stt.finish("r1") == "open notes"
+    assert stt.finish("r1").text == "open notes"
     assert seen == [("r1", "open", pytest.approx(0.2))]
     assert clock.monotonic() == pytest.approx(0.9)
     assert stt.chunks == (b"ab",)
@@ -47,7 +47,7 @@ def test_times_are_counted_from_finish():
 
 def test_first_final_wins():
     events = (SpeechEvent(0, "final", "one"), SpeechEvent(1, "final", "two"))
-    assert started(events).finish("r1") == "one"
+    assert started(events).finish("r1").text == "one"
 
 
 @pytest.mark.parametrize("events", [(), EVENTS[:1]])
@@ -82,7 +82,7 @@ def test_another_recordings_id_is_refused_and_leaves_this_one_alone():
     with pytest.raises(SpeechError):
         stt.finish("r0")
     assert stt.chunks == ()
-    assert stt.finish("r1") == "open notes"
+    assert stt.finish("r1").text == "open notes"
 
 
 def test_new_start_resets_audio():
@@ -91,7 +91,7 @@ def test_new_start_resets_audio():
     stt.abort()
     stt.start("r2")
     assert stt.chunks == ()
-    assert stt.finish("r2") == "open notes"
+    assert stt.finish("r2").text == "open notes"
 
 
 @pytest.mark.parametrize("action", ["abort", "restart"])
@@ -173,7 +173,7 @@ def test_load_events_accepts_windows_line_ends_bom_and_equal_times(tmp_path):
 def test_any_spoken_text_survives_replay(tmp_path, text, escaped):
     line = json.dumps({"t": 0, "type": "final", "text": text}, ensure_ascii=escaped)
     events = load_events(replay_file(tmp_path, line.encode("utf-8")))
-    assert started(events).finish("r1") == text
+    assert started(events).finish("r1").text == text
 
 
 @pytest.mark.parametrize(

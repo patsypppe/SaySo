@@ -38,10 +38,16 @@ TOOLS: list[dict[str, Any]] = [
     _tool("click_element", "Click an element by its number from read_screen.", id={"type": "integer"}),
     _tool("scroll", "Scroll the window under the pointer.", direction={"type": "string", "enum": ["up", "down"]}),
     _tool("open_url", "Open an https link in the default browser.", url=_TEXT),
+    _tool("open_folder", "Open one of the owner's saved folders in Finder.", name=_TEXT),
     _tool(
         FINISH,
         "End the task. Put it after your last step in the same reply when no checking is needed.",
         message={"type": "string", "description": "One short sentence for the person."},
         ok={"type": "boolean"},
+        choices={
+            "type": "array",
+            "items": _TEXT,
+            "description": "Up to 3 short readings to pick from when asking; otherwise empty.",
+        },
     ),
 ]

@@ -1,6 +1,8 @@
 """SaySo's state machine.
 
 IDLE -> LISTENING -> FINALIZING -> ROUTING -> [THINKING] -> EXECUTING -> IDLE.
+In toggle mode a tap starts a session: a pause ends the words, and after the command
+it listens again until another tap, a long silence or a failure.
 Every press gets a new request id and cancels what was running; results that
 carry an old id are dropped.
 
@@ -13,12 +15,13 @@ run through `actions`, which must run one job at a time.
 import secrets
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
-from enum import StrEnum
+from dataclasses import dataclass, replace
 from typing import Literal, Protocol
 
 from sayso.actions.executor import CancelToken, Executor
 from sayso.brain.agent import Agent
+from sayso.brain.clarify import Questions
+from sayso.brain.lessons import Corrections
 from sayso.brain.router import RouteContext
 from sayso.brain.memory import Memory
 from sayso.clock import Clock
@@ -30,46 +33,32 @@ from sayso.command import (
 )
 from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
+from sayso.storage.history import HistoryStore, UsageMeter
+from sayso.storage.lessons import LessonStore
+from sayso.storage.transcripts import TranscriptRecorder, TranscriptSink
+from sayso.ui_events import (
+    CAPTURING,
+    NOTICE_HEARD_NOTHING,
+    NOTICE_INTERNAL_ERROR,
+    NOTICE_MICROPHONE_LOST,
+    NOTICE_NO_MICROPHONE,
+    NOTICE_SAY_AGAIN,
+    NOTICE_SPEECH_UNAVAILABLE,
+    NOTICE_STOPPED_LISTENING,
+    State,
+    UiSink,
+    UiUpdate,
+)
 from sayso.voice.audio_base import AudioChunk, AudioError, AudioSource
+from sayso.voice.endpoint import Wait
+from sayso.voice.heard import Heard
 from sayso.voice.hotkey import HotkeySignal
+from sayso.voice.pause_watch import PauseWatcher
 from sayso.voice.stt_base import SpeechError, SpeechProvider, SpeechTimeout
+from sayso.voice.turn_base import NoJudge, TurnJudge
+from sayso.voice.turn_words import classify
 
 MS_PER_SECOND = 1000.0
-NOTICE_NO_MICROPHONE = "No microphone available. Check the Microphone permission."
-NOTICE_SPEECH_UNAVAILABLE = "Speech recognition is not available right now."
-NOTICE_MICROPHONE_LOST = "The microphone stopped. Nothing was done."
-NOTICE_INTERNAL_ERROR = "Something went wrong. Nothing was done."
-NOTICE_HEARD_NOTHING = "Heard nothing. Nothing was done."
-
-
-class State(StrEnum):
-    IDLE = "idle"
-    LISTENING = "listening"
-    FINALIZING = "finalizing"
-    ROUTING = "routing"
-    THINKING = "thinking"  # waiting for the model
-    EXECUTING = "executing"
-
-
-CAPTURING = (State.LISTENING, State.FINALIZING)
-
-
-@dataclass(frozen=True)
-class UiUpdate:
-    request_id: str
-    state: State
-    kind: Literal["state", "listening", "interim", "heard", "result", "notice"]
-    text: str = ""
-
-
-class UiSink(Protocol):
-    def show(self, update: UiUpdate) -> None:
-        """Must not block. The Mac UI hops to the main thread."""
-        ...
-
-
-class TranscriptSink(Protocol):
-    def add(self, heard: str) -> None: ...
 
 
 class Background(Protocol):
@@ -83,7 +72,7 @@ def _default_id() -> str:
 @dataclass(frozen=True)
 class _Outcome:
     status: str  # a short code for the log: heard, empty, timeout, speech_error, internal_error
-    text: str = ""
+    heard: Heard = Heard("")
     notice: str = ""
 
 
@@ -104,8 +93,17 @@ class Controller:
         new_id: Callable[[], str] = _default_id,
         transcripts: TranscriptSink | None = None,
         agent: Agent | None = None,
+        judge: TurnJudge | None = None,
+        names: Callable[[], RouteContext] | None = None,
+        history: HistoryStore | None = None,
+        meter: UsageMeter | None = None,
+        lessons: LessonStore | None = None,
     ) -> None:
         self._clock = clock
+        self._judge = judge or NoJudge()
+        # Installed apps and the owner's names, for the word rules. Never asks the Mac.
+        self._names = names or (lambda: RouteContext((), config.aliases, config.sites))
+        self._watch = PauseWatcher()
         self._provider = provider
         self._audio = audio
         self._ui = ui
@@ -113,8 +111,11 @@ class Controller:
         self._config = config
         self._background = background
         self._new_id = new_id
-        self._transcripts = transcripts
-        self._commands = CommandRunner(context, executor, log, agent, Memory(clock))
+        self._records = TranscriptRecorder(transcripts)
+        self._commands = CommandRunner(
+            context, executor, log, agent, Memory(clock), history, meter, Questions(clock),
+            lessons, Corrections(clock),
+        )
         self._actions = actions
         self._token = CancelToken()
         self._step = ""
@@ -126,6 +127,9 @@ class Controller:
         self._heard_audio = False
         self._released_at: float | None = None
         self._chunks = 0
+        self._session_on = False  # toggle mode: listen again after each command
+        self._ending: dict[str, object] = {}  # why the words ended, for the test record
+        self._banner = ""  # the last result, kept on screen while listening again
         provider.on_interim = self.on_interim
 
     @property
@@ -135,12 +139,19 @@ class Controller:
 
     def on_signal(self, signal: HotkeySignal) -> None:
         with self._lock:
+            toggle = self._config.listen_mode == "toggle"
             if signal is HotkeySignal.PRESS:
-                self._press()
+                if toggle:
+                    self._tap()
+                else:
+                    self._press()
             elif signal is HotkeySignal.RELEASE:
-                self._release()
-            elif self._state is not State.IDLE:
-                self._cancel("cancel_signal")
+                if not toggle:
+                    self._release()
+            else:  # another key during a press, sleep, screen lock or quit
+                self._session_on = False
+                if self._state is not State.IDLE:
+                    self._cancel("cancel_signal")
 
     def tick(self) -> None:
         """Call about every 50 ms from a worker thread: tail, recording limit, speech timeout."""
@@ -155,17 +166,46 @@ class Controller:
                 and self._elapsed_ms(self._released_at)
                 >= self._config.speech_timeout_s * MS_PER_SECOND
             ):
-                if self._transcripts is not None:
-                    self._transcripts.add("")  # keeps saved lines aligned with the phrase list
+                self._record("", result="timeout")  # keeps lines aligned with the phrase list
                 self._cancel("speech_timeout", NOTICE_HEARD_NOTHING)
 
     def _tick_listening(self, request_id: str) -> None:
         if self._released_at is None:
-            if self._elapsed_ms(self._pressed_at) >= self._config.max_recording_s * MS_PER_SECOND:
+            if wait := self._finished_wait(request_id):
+                self._note_end(request_id, wait)
+                self._end_words()
+            elif self._elapsed_ms(self._pressed_at) >= self._config.max_recording_s * MS_PER_SECOND:
+                if self._session_on and not self._watch.has_words:
+                    self._cancel("idle_off", NOTICE_STOPPED_LISTENING)
+                    return
                 limit = f"{self._config.max_recording_s:g}"
                 self._cancel("recording_limit", f"Stopped after {limit} seconds. Nothing was done.")
         elif self._elapsed_ms(self._released_at) >= self._config.audio_tail_ms:
             self._start_finalizing(request_id)
+
+    def _finished_wait(self, request_id: str) -> Wait | None:
+        """In a tap session: the wait that has just run out, if one has."""
+        if not self._session_on:
+            return None
+        now, smart = self._clock.monotonic(), self._config.smart_pause
+        if smart and (version := self._watch.wanted_verdict(now)) is not None:
+            self._judge.ask(request_id, version, self.on_verdict)
+        return self._watch.due(now, self._config.pause_s, smart=smart)
+
+    def _note_end(self, request_id: str, wait: Wait) -> None:
+        kind, probability = self._watch.last
+        fields: dict[str, int | float | str] = {
+            "end": wait.reason, "wait_ms": round(wait.seconds * MS_PER_SECOND), "kind": str(kind),
+        }
+        if probability is not None:
+            fields["turn_p"] = round(probability, 3)
+        self._ending = dict(fields)
+        self._log.log(request_id, "end_of_words", **fields)
+
+    def on_verdict(self, request_id: str, version: int, probability: float) -> None:
+        with self._lock:
+            if request_id == self._request_id and self._state is State.LISTENING:
+                self._watch.verdict(version, probability)
 
     def _elapsed_ms(self, since: float | None) -> int:
         if since is None:
@@ -176,6 +216,7 @@ class Controller:
         with self._lock:
             if request_id != self._request_id or self._state not in CAPTURING:
                 return
+            self._watch.heard(text, classify(text, self._names()), self._clock.monotonic())
             self._ui.show(UiUpdate(request_id, self._state, "interim", text))
 
     def on_audio_failed(self, request_id: str) -> None:
@@ -190,10 +231,28 @@ class Controller:
             self._log.log(self._request_id, "worker_error")
             self._cancel("internal_error", NOTICE_INTERNAL_ERROR)
 
+    def _tap(self) -> None:
+        """Toggle mode: start listening, or stop whatever is going on."""
+        if not self._session_on and self._state is State.IDLE:
+            self._session_on = True
+            self._banner = ""
+            self._stopped_notice = None
+            self._listen()
+            return
+        self._session_on = False
+        if self._state is State.LISTENING:
+            if self._released_at is None:
+                self._end_words()  # run what was said, then stay off
+        elif self._state not in (State.IDLE, State.FINALIZING):
+            self._cancel("new_press")  # the hotkey always stops a running command
+
     def _press(self) -> None:
         self._stopped_notice = None
         if self._state is not State.IDLE:
             self._cancel("new_press")
+        self._listen()
+
+    def _listen(self) -> None:
         request_id = self._new_id()
         self._request_id = request_id
         self._state = State.LISTENING
@@ -201,8 +260,11 @@ class Controller:
         self._heard_audio = False
         self._released_at = None
         self._chunks = 0
+        self._watch.reset()
+        self._ending = {}
+        self._judge.begin(request_id)
         self._log.log(request_id, "press")
-        self._ui.show(UiUpdate(request_id, State.LISTENING, "state"))
+        self._ui.show(UiUpdate(request_id, State.LISTENING, "state", self._banner))
         try:
             self._provider.start(request_id)
         except SpeechError:
@@ -212,6 +274,7 @@ class Controller:
             self._audio.start(
                 lambda chunk: self._on_audio(request_id, chunk),
                 lambda: self.on_audio_failed(request_id),
+                lambda samples, rate: self._judge.add(request_id, samples, rate),
             )
         except AudioError:
             self._abort_provider(request_id)
@@ -226,8 +289,12 @@ class Controller:
             # A quick tap that stopped a command must not lose the "Stopped" message.
             self._cancel("short_press", self._stopped_notice)
             return
+        self._end_words()
+
+    def _end_words(self) -> None:
+        """Stop taking words; the audio tail runs before the transcript is finished."""
         self._released_at = self._clock.monotonic()
-        self._log.log(request_id, "release", duration_ms=held_ms)
+        self._log.log(self._request_id, "release", duration_ms=self._elapsed_ms(self._pressed_at))
 
     def _start_finalizing(self, request_id: str) -> None:
         self._stop_audio(request_id)
@@ -237,7 +304,7 @@ class Controller:
 
     def _finalize(self, request_id: str) -> None:
         try:
-            text = self._provider.finish(request_id).strip()
+            heard = self._provider.finish(request_id)
         except SpeechTimeout:
             outcome = _Outcome("timeout", notice=NOTICE_HEARD_NOTHING)
         except SpeechError:
@@ -245,7 +312,12 @@ class Controller:
         except Exception:  # noqa: BLE001 - a thread boundary: never leave the controller stuck
             outcome = _Outcome("internal_error", notice=NOTICE_SPEECH_UNAVAILABLE)
         else:
-            outcome = _Outcome("heard", text) if text else _Outcome("empty", notice=NOTICE_HEARD_NOTHING)
+            text = heard.text.strip()
+            outcome = (
+                _Outcome("heard", replace(heard, text=text))
+                if text
+                else _Outcome("empty", notice=NOTICE_HEARD_NOTHING)
+            )
         self._deliver(request_id, outcome)
 
     def _deliver(self, request_id: str, outcome: _Outcome) -> None:
@@ -253,22 +325,48 @@ class Controller:
             if request_id != self._request_id or self._state is not State.FINALIZING:
                 self._log.log(request_id, "late_result")
                 return
-            self._log.log(
-                request_id,
-                "final",
-                status=outcome.status,
-                duration_ms=self._elapsed_ms(self._released_at),
-            )
-            if self._transcripts is not None:
-                self._transcripts.add(outcome.text)
+            self._log_final(request_id, outcome)
             if outcome.status == "heard":
-                self._ui.show(UiUpdate(request_id, State.FINALIZING, "heard", outcome.text))
-                self._start_command(request_id, outcome.text)
+                text = outcome.heard.text
+                self._records.start(
+                    heard=text,
+                    mode=self._config.listen_mode,
+                    **self._ending,
+                    **outcome.heard.clues(),
+                )
+                self._ui.show(UiUpdate(request_id, State.FINALIZING, "heard", text))
+                self._start_command(request_id, outcome.heard)
                 return
+            self._record("", result="empty" if outcome.status == "empty" else outcome.status)
             self._to_idle()
+            if outcome.status == "empty" and self._config.listen_mode == "toggle":
+                if self._session_on:
+                    if self._watch.has_words:  # words were heard: never drop them without saying so
+                        self._banner = NOTICE_SAY_AGAIN
+                    self._listen()
+                else:
+                    self._ui.show(UiUpdate(request_id, State.IDLE, "notice", NOTICE_STOPPED_LISTENING))
+                return
+            self._session_on = False
             self._ui.show(UiUpdate(request_id, State.IDLE, "notice", outcome.notice))
 
-    def _start_command(self, request_id: str, heard: str) -> None:
+    def _log_final(self, request_id: str, outcome: _Outcome) -> None:
+        """Counts and numbers only: they answer what Apple gives on this Mac, never the words."""
+        fields: dict[str, int | float | str] = {
+            "status": outcome.status,
+            "duration_ms": self._elapsed_ms(self._released_at),
+        }
+        if outcome.status == "heard":
+            fields["alternatives"] = len(outcome.heard.alternatives)
+            if outcome.heard.confidence is not None:
+                fields["confidence"] = round(outcome.heard.confidence, 2)
+        self._log.log(request_id, "final", **fields)
+
+    def _record(self, heard: str, **fields: object) -> None:
+        self._records.start(heard=heard, mode=self._config.listen_mode)
+        self._records.finish(**fields)
+
+    def _start_command(self, request_id: str, heard: Heard) -> None:
         token = CancelToken()
         self._token = token
         self._step = ""
@@ -278,7 +376,7 @@ class Controller:
         self._actions.submit(lambda: self._run_command(request_id, heard, token, released_at))
 
     def _run_command(
-        self, request_id: str, heard: str, token: CancelToken, released_at: float | None
+        self, request_id: str, heard: Heard, token: CancelToken, released_at: float | None
     ) -> None:
         # Runs on the action thread, without the lock: a new press must get through.
         try:
@@ -319,7 +417,11 @@ class Controller:
                 return
             self._to_idle()
             if outcome is not None:
+                self._records.finish(**outcome.trace.fields())
                 self._ui.show(UiUpdate(request_id, State.IDLE, outcome.kind, outcome.text))
+            if self._session_on:
+                self._banner = "" if outcome is None else outcome.text
+                self._listen()
 
     def _on_audio(self, request_id: str, chunk: AudioChunk) -> None:
         # Runs on the audio thread. It must never take self._lock: stopping the
@@ -330,19 +432,21 @@ class Controller:
         if not self._heard_audio:
             self._heard_audio = True
             self._log.log(request_id, "first_audio", duration_ms=self._elapsed_ms(self._pressed_at))
-            self._ui.show(UiUpdate(request_id, State.LISTENING, "listening"))
+            self._ui.show(UiUpdate(request_id, State.LISTENING, "listening", self._banner))
         self._provider.send(request_id, chunk)
 
     def _cancel(self, reason: str, notice: str | None = None) -> None:
         request_id = self._request_id
         if request_id is None:
             return
+        self._session_on = False
         if self._state is State.LISTENING:
             self._stop_audio(request_id)
         if self._state in CAPTURING:
             self._abort_provider(request_id)
         else:
             self._token.cancel()
+            self._records.finish(result="stopped")
             self._stopped_notice = stopped_message(self._token, self._step)
             notice = notice or self._stopped_notice
         self._log.log(request_id, "cancelled", reason=reason)
@@ -367,6 +471,7 @@ class Controller:
 
     def _fail(self, request_id: str, notice: str, code: str) -> None:
         self._log.log(request_id, "failed", reason=code)
+        self._session_on = False
         self._to_idle()
         self._ui.show(UiUpdate(request_id, State.IDLE, "notice", notice))
 

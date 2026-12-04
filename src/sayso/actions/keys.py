@@ -71,3 +71,19 @@ def shortcut_for(action: Action) -> Shortcut:
     if action.name is ActionName.SELECT_TAB:
         return Shortcut(action.args["number"], ("command",))
     return _FIXED[action.name]
+
+
+CHUNK_UNITS = 20  # what one keyboard event reliably carries
+
+
+def text_chunks(text: str) -> list[str]:
+    """Split text into pieces of at most CHUNK_UNITS UTF-16 units, keeping characters whole."""
+    chunks: list[str] = []
+    piece, units = "", 0
+    for char in text:
+        size = 2 if ord(char) > 0xFFFF else 1
+        if units + size > CHUNK_UNITS:
+            chunks.append(piece)
+            piece, units = "", 0
+        piece, units = piece + char, units + size
+    return [*chunks, piece] if piece else chunks

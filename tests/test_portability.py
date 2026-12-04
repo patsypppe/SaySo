@@ -12,12 +12,13 @@ MAC_ONLY = (
     "sayso.ui.permissions_mac",
     "sayso.__main__",
     "sayso.actions.backend_mac",
+    "sayso.ui.settings_window",
 )
 
 BLOCKER = """
 import sys
 BLOCKED = {"objc", "AppKit", "Foundation", "Quartz", "ApplicationServices",
-           "AVFoundation", "Speech", "rumps", "PyObjCTools", "CoreFoundation"}
+           "AVFoundation", "Speech", "rumps", "PyObjCTools", "CoreFoundation", "WebKit"}
 class Block:
     def find_spec(self, name, path=None, target=None):
         if name.split(".")[0] in BLOCKED:
@@ -61,6 +62,8 @@ def test_every_non_mac_module_imports_without_macos_libraries() -> None:
     assert "sayso.controller" in imported
     assert "sayso.voice.hotkey" in imported
     assert "sayso.voice.stt_base" in imported
+    assert "sayso.ui_events" in imported
+    assert "sayso.evals.pretend_mac" in imported
 
 
 def test_mac_only_list_is_not_hiding_the_core() -> None:

@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+uv run python -I packaging/fetch_models.py src/sayso/voice/models
 uv run pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/SaySo.spec
 uv run python -I packaging/check_bundle.py dist/SaySo.app
 
@@ -19,3 +20,10 @@ fi
 codesign --verify --deep --strict dist/SaySo.app
 dist/SaySo.app/Contents/MacOS/SaySo --check
 echo "Built dist/SaySo.app"
+
+# Keep the copy in Applications (the one you open) the same as this build.
+if [ -d /Applications/SaySo.app ]; then
+  rm -rf /Applications/SaySo.app
+  ditto dist/SaySo.app /Applications/SaySo.app
+  echo "Updated /Applications/SaySo.app"
+fi

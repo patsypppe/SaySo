@@ -202,7 +202,7 @@ def test_fifty_presses_stop_audio_exactly_once_each(tmp_path: Path) -> None:
 
 
 def test_custom_timing_values_from_config_are_used(tmp_path: Path) -> None:
-    config = Config(audio_tail_ms=400, max_recording_s=5.0)
+    config = Config(listen_mode="hold", audio_tail_ms=400, max_recording_s=5.0)
     rig = make_rig(tmp_path, config=config)
     rig.hold(1.0, settle=False)
     rig.clock.sleep(0.39)

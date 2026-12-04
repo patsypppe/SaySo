@@ -5,14 +5,18 @@
 """
 
 import importlib
+import json
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from sayso.brain.agent import Agent
 from sayso.brain.apps import scan_apps
 from sayso.brain.model_client import ModelError
 from sayso.brain.router import RouteContext, route
 from sayso.brain.tools import TOOLS
+from sayso.evals.cases import draft_from_records, load_cases, load_records
+from sayso.evals.runner import evaluate, load_apps
 from sayso.model_setup import SetupError, build_model, import_env
 from sayso.scoring import run as run_score
 from sayso.storage.config import default_config_path, load_config
@@ -21,7 +25,8 @@ from sayso.voice.stt_fake import load_events
 
 USAGE = (
     "usage: sayso [--check | text <words> | replay <events.jsonl> | "
-    "import-env <file> | score <phrases.jsonl> <transcripts.jsonl>]"
+    "import-env <file> | score <phrases.jsonl> <transcripts.jsonl> | "
+    "cases <transcripts.jsonl> | eval <cases.jsonl> [--model] [--apps <apps.json>]]"
 )
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
@@ -114,6 +119,46 @@ def _score(phrases: str, heard: str) -> int:
     return 0
 
 
+def _draft_cases(path: str) -> int:
+    try:
+        for draft in draft_from_records(load_records(Path(path))):
+            print(json.dumps(draft))
+    except (OSError, ValueError) as error:
+        print(str(error) if isinstance(error, ValueError) else "could not read the file", file=sys.stderr)
+        return EXIT_USAGE
+    return 0
+
+
+def _score_cases(options: Sequence[str]) -> int:
+    """Never runs anything on this Mac. With --model it asks the owner's model service."""
+    path, rest = options[0], list(options[1:])
+    use_model = "--model" in rest
+    if use_model:
+        rest.remove("--model")
+    if rest and (len(rest) != 2 or rest[0] != "--apps"):
+        print(USAGE, file=sys.stderr)
+        return EXIT_USAGE
+    config = load_config(default_config_path()).config
+    try:
+        cases = load_cases(Path(path))
+        apps = load_apps(Path(rest[1])) if rest else scan_apps()
+        agent = None
+        if use_model:
+            model = build_model(config, default_key_store())
+            if model is None:
+                print("No model is set up. Run import-env first.", file=sys.stderr)
+                return EXIT_FAILURE
+            agent = Agent(model, config)
+    except OSError:
+        print("could not read one of the files", file=sys.stderr)
+        return EXIT_USAGE
+    except (ValueError, SetupError) as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_USAGE
+    print(evaluate(cases, apps=apps, config=config, agent=agent).text())
+    return 0
+
+
 def run_cli(
     argv: Sequence[str],
     *,
@@ -135,5 +180,9 @@ def run_cli(
         return _import_env(argv[1], setup or setup_model)
     if argv[0] == "score" and len(argv) == 3:
         return _score(argv[1], argv[2])
+    if argv[0] == "cases" and len(argv) == 2:
+        return _draft_cases(argv[1])
+    if argv[0] == "eval" and len(argv) >= 2:
+        return _score_cases(argv[1:])
     print(USAGE, file=sys.stderr)
     return EXIT_USAGE

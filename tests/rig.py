@@ -7,11 +7,14 @@ from pathlib import Path
 from sayso.actions.executor import Executor
 from sayso.brain.agent import Agent
 from sayso.brain.router import RouteContext
-from sayso.controller import Controller, TranscriptSink
+from sayso.controller import Controller
 from sayso.models import AppInfo
 from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
+from sayso.storage.history import HistoryStore, UsageMeter
+from sayso.storage.transcripts import TranscriptSink
 from sayso.voice.hotkey import HotkeySignal
+from sayso.voice.turn_base import TurnJudge
 from tests.fakes import (
     FakeAudioSource,
     FakeBackend,
@@ -65,6 +68,9 @@ def make_rig(
     transcripts: TranscriptSink | None = None,
     backend: FakeBackend | None = None,
     agent: Agent | None = None,
+    judge: TurnJudge | None = None,
+    history: HistoryStore | None = None,
+    meter: UsageMeter | None = None,
 ) -> Rig:
     clock = FakeClock()
     the_provider = provider or RecordingProvider()
@@ -73,7 +79,7 @@ def make_rig(
     background = QueuedBackground()
     log_path = tmp_path / "events.jsonl"
     ids = iter(f"req{number}" for number in range(1, 1000))
-    the_config = config or Config()
+    the_config = config or Config(listen_mode="hold")
     the_backend = backend or FakeBackend()
     actions = QueuedBackground()
 
@@ -99,6 +105,10 @@ def make_rig(
         context=context,
         actions=actions,
         agent=agent,
+        judge=judge,
+        history=history,
+        meter=meter,
+        names=lambda: RouteContext((CHROME, NOTES, FINDER), the_config.aliases, the_config.sites),
     )
     return Rig(
         controller, clock, the_provider, the_audio, ui, background, log_path, the_config,

@@ -113,3 +113,20 @@ def test_the_app_remembers_between_key_presses(tmp_path: Path) -> None:
         rig.actions.run_pending()
     assert len(model.requests) == 2
     assert "start me a fresh note" in system_prompt(model)
+
+
+def test_the_answer_to_a_question_is_understood(tmp_path: Path) -> None:
+    model = ScriptedModel(reply(call("finish", message="Which app do you mean?", ok=False)))
+    say, _ = make(tmp_path, FakeBackend(front=NOTES), model)
+    say("start me a fresh one")
+    say("the notes one")
+    assert 'SaySo asked: "Which app do you mean?"' in system_prompt(model)
+    assert "start me a fresh one" in system_prompt(model)
+
+
+def test_only_questions_are_remembered_from_the_reply(tmp_path: Path) -> None:
+    model = ScriptedModel(reply(call("finish", message="There is no such menu.", ok=False)))
+    say, _ = make(tmp_path, FakeBackend(front=NOTES), model)
+    say("start me a fresh one")
+    say("try again")
+    assert "no such menu" not in system_prompt(model)

@@ -74,6 +74,10 @@ class HotkeyTranslator:
     def feed(self, event: KeyEvent) -> HotkeySignal | None:
         if event.own:
             return None
+        if event.kind == "sleep" and self._state != "cancelled":
+            # Sleep or screen lock must end listening even when the key is not held.
+            self._state = "idle"
+            return HotkeySignal.CANCEL
         if self._state == "idle":
             return self._feed_idle(event)
         if event.kind == "flags" and event.keycode == self._spec.keycode:

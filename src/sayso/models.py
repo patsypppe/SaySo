@@ -25,6 +25,7 @@ class ActionName(StrEnum):
     REOPEN_TAB = "reopen_tab"
     SCROLL = "scroll"
     TYPE_TEXT = "type_text"
+    OPEN_FOLDER = "open_folder"
 
 
 def _check_status(status: object, allowed: object) -> None:
@@ -50,10 +51,21 @@ class Action:
 
 
 @dataclass(frozen=True)
+class Choice:
+    """One reading offered to the owner when SaySo is not sure."""
+
+    label: str
+    action: Action | None = None  # None: the assistant offered it
+
+
+@dataclass(frozen=True)
 class RouteResult:
     status: RouteStatus
     actions: tuple[Action, ...] = ()
     reason: str = ""
+    note: str = ""  # what to add to the result, such as what was really heard
+    choices: tuple[Choice, ...] = ()  # only with "ambiguous"
+    via: str = ""  # "fuzzy" or "lesson": how a name that did not match exactly was found
 
     def __post_init__(self) -> None:
         _check_status(self.status, RouteStatus)
@@ -90,6 +102,16 @@ class FocusedField:
     settable: bool
     handle: object = field(default=None, compare=False, repr=False)
     label: str = ""  # the field's accessible name, used to spot terminals
+
+
+@dataclass(frozen=True)
+class FrontDetails:
+    """A little of the front window, to help the assistant understand "this" and "here"."""
+
+    title: str = ""
+    field_role: str = ""
+    field_label: str = ""
+    selection: str = ""
 
 
 @dataclass(frozen=True)

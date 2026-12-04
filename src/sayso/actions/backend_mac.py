@@ -7,7 +7,9 @@ Findings from a probe on macOS 26.4.1:
 - NSWorkspace's front app goes stale when read off the main thread, so app
   state is read on the main thread.
 - openApplicationAtURL did not raise Chrome's window; activateWithOptions did.
+  So a window is shown explicitly even when the app already counts as in front.
 - Claude does not report a focused element; its window is searched instead.
+- Chrome, Brave, Claude and VS Code share almost nothing until asked (2026-12-04).
 """
 
 import ctypes
@@ -22,19 +24,29 @@ import Foundation
 import Quartz
 from PyObjCTools import AppHelper
 
+from sayso.actions.ax_front import read_front
 from sayso.actions.ax_search import find_focused_text
 from sayso.actions.ax_tree import find_menu_item, menu_paths, screen_elements
 from sayso.actions.backend_base import BackendError
-from sayso.actions.keys import KEY_CODES, MODIFIER_FLAGS, Shortcut
-from sayso.models import AppInfo, FocusedField, Screen
+from sayso.actions.keys import KEY_CODES, MODIFIER_FLAGS, Shortcut, text_chunks
+from sayso.actions.visibility import ScreenWindow, in_view
+from sayso.models import AppInfo, FocusedField, FrontDetails, Screen
 from sayso.voice.hotkey import OWN_EVENT_MARKER
 
 MAIN_THREAD_TIMEOUT_S = 1.0
 AX_MESSAGING_TIMEOUT_S = 1.0
+FRONT_TIMEOUT_S = 0.2  # a hint is not worth waiting for
 FIELD_SEARCH_LIMIT_S = 1.5
 TREE_READ_LIMIT_S = 2.0
+WAKE_ATTRIBUTES = ("AXManualAccessibility", "AXEnhancedUserInterface")
+WAKE_LIMIT_S = 5.0
+WAKE_POLL_S = 0.25
+WAKE_SETTLE_S = 3.0
 INSERT_CHECK_S = 0.5
 INSERT_POLL_S = 0.05
+DOCK_ID = "com.apple.dock"
+MIN_WINDOW_SIDE = 60  # smaller things are badges and toolbars, not windows
+MIN_ALPHA = 0.05
 ANY_HTTPS_URL = "https://example.com"  # only asks which app would open it; nothing is fetched
 
 _carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
@@ -78,9 +90,51 @@ def _workspace() -> Any:
     return AppKit.NSWorkspace.sharedWorkspace()
 
 
+def _screen_windows() -> list[ScreenWindow]:
+    """Ordinary windows on the current desktops, front first. No titles are read."""
+    option = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+    found = Quartz.CGWindowListCopyWindowInfo(option, Quartz.kCGNullWindowID) or ()
+    windows = []
+    for info in found:
+        bounds = info.get("kCGWindowBounds") or {}
+        width, height = float(bounds.get("Width", 0)), float(bounds.get("Height", 0))
+        if info.get("kCGWindowLayer") != 0 or info.get("kCGWindowAlpha", 1) < MIN_ALPHA:
+            continue
+        if min(width, height) < MIN_WINDOW_SIDE:
+            continue
+        windows.append(
+            ScreenWindow(
+                int(info["kCGWindowOwnerPID"]),
+                float(bounds.get("X", 0)),
+                float(bounds.get("Y", 0)),
+                width,
+                height,
+            )
+        )
+    return windows
+
+
+def _dock_item(path: str) -> Any:
+    """The app's icon in the Dock, or None."""
+    for dock in _running(DOCK_ID):
+        root = AS.AXUIElementCreateApplication(dock.processIdentifier())
+        AS.AXUIElementSetMessagingTimeout(root, AX_MESSAGING_TIMEOUT_S)
+        for group in _attribute(root, "AXChildren") or ():
+            for item in _attribute(group, "AXChildren") or ():
+                url = _attribute(item, "AXURL")
+                if url is not None and str(url.path()).rstrip("/") == path.rstrip("/"):
+                    return item
+    return None
+
+
 def _attribute(element: Any, name: str) -> Any:
     error, value = AS.AXUIElementCopyAttributeValue(element, name, None)
     return value if error == 0 else None
+
+
+def _quick_attribute(element: Any, name: str) -> Any:
+    AS.AXUIElementSetMessagingTimeout(element, FRONT_TIMEOUT_S)
+    return _attribute(element, name)
 
 
 def _deadline(seconds: float) -> Callable[[], bool]:
@@ -98,6 +152,7 @@ def _post(event: Any) -> None:
 
 class MacBackend:
     def __init__(self) -> None:
+        self._woken: frozenset[int] = frozenset()
         AS.AXUIElementSetMessagingTimeout(
             AS.AXUIElementCreateSystemWide(), AX_MESSAGING_TIMEOUT_S
         )
@@ -147,6 +202,38 @@ class MacBackend:
         for running in _on_main(lambda: _running(app.bundle_id)):
             running.activateWithOptions_(AppKit.NSApplicationActivateAllWindows)
 
+    def show_window(self, app: AppInfo) -> None:
+        # Being the front app does not put a window on screen: it can be hidden,
+        # minimised, or left behind other windows.
+        found = _on_main(lambda: _running(app.bundle_id))
+        if not found:
+            return
+        _on_main(lambda: [running.unhide() for running in found])
+        for running in found:
+            running.activateWithOptions_(AppKit.NSApplicationActivateAllWindows)
+        root = AS.AXUIElementCreateApplication(found[0].processIdentifier())
+        AS.AXUIElementSetMessagingTimeout(root, AX_MESSAGING_TIMEOUT_S)
+        AS.AXUIElementSetAttributeValue(root, "AXFrontmost", True)
+        window = _attribute(root, "AXFocusedWindow") or _attribute(root, "AXMainWindow")
+        if window is None:
+            window = next(iter(_attribute(root, "AXWindows") or ()), None)
+        if window is None:
+            return
+        if _attribute(window, "AXMinimized") is True:
+            AS.AXUIElementSetAttributeValue(window, "AXMinimized", False)
+        AS.AXUIElementPerformAction(window, "AXRaise")
+
+    def window_in_view(self, app: AppInfo) -> bool:
+        pids = {running.processIdentifier() for running in _on_main(lambda: _running(app.bundle_id))}
+        return in_view(_screen_windows(), pids)
+
+    def press_dock_icon(self, app: AppInfo) -> None:
+        paths = [info.path for info in map(_info, _on_main(lambda: _running(app.bundle_id))) if info]
+        for path in (*paths, app.path):
+            if path and (item := _dock_item(path)) is not None:
+                AS.AXUIElementPerformAction(item, "AXPress")
+                return
+
     def quit(self, app: AppInfo) -> None:
         # terminate() only. A forced quit would lose unsaved work.
         found = _on_main(lambda: _running(app.bundle_id))
@@ -156,6 +243,29 @@ class MacBackend:
     def open_url(self, url: str) -> None:
         if not _workspace().openURL_(Foundation.NSURL.URLWithString_(url)):
             raise BackendError("the link could not be opened")
+
+    def open_folder(self, path: str, app: AppInfo | None) -> None:
+        url = Foundation.NSURL.fileURLWithPath_(path)
+        files = Foundation.NSFileManager.defaultManager()
+        exists, is_folder = files.fileExistsAtPath_isDirectory_(path, None)
+        # A package, such as an .app, is a directory that would be launched.
+        if not exists or not is_folder or _workspace().isFilePackageAtPath_(path):
+            raise BackendError("not a folder")
+        if app is None:
+            if not _workspace().openURL_(url):
+                raise BackendError("the folder could not be opened")
+            return
+        app_url = (
+            Foundation.NSURL.fileURLWithPath_(app.path)
+            if app.path is not None
+            else _workspace().URLForApplicationWithBundleIdentifier_(app.bundle_id)
+        )
+        if app_url is None:
+            raise BackendError("the app was not found")
+        configuration = AppKit.NSWorkspaceOpenConfiguration.configuration()
+        _workspace().openURLs_withApplicationAtURL_configuration_completionHandler_(
+            [url], app_url, configuration, None
+        )
 
     def press(self, shortcut: Shortcut) -> None:
         flags = 0
@@ -181,9 +291,9 @@ class MacBackend:
             return None
         root = AS.AXUIElementCreateApplication(running[0].processIdentifier())
         AS.AXUIElementSetMessagingTimeout(root, AX_MESSAGING_TIMEOUT_S)
-        element = _attribute(root, "AXFocusedUIElement")
-        if element is None:
-            element = self._search_window(root)
+        element = self._focused_element(root)
+        if element is None and self._wake(running[0].processIdentifier(), root):
+            element = self._wait_for_element(root)
         if element is None:
             return None
         error, settable = AS.AXUIElementIsAttributeSettable(element, "AXSelectedText", None)
@@ -197,6 +307,27 @@ class MacBackend:
             ),
         )
 
+    def _focused_element(self, root: Any) -> Any:
+        element = _attribute(root, "AXFocusedUIElement")
+        return self._search_window(root) if element is None else element
+
+    def _wake(self, pid: int, root: Any) -> bool:
+        """Ask a web-based app to share its contents. True the first time for a process."""
+        if pid in self._woken:
+            return False
+        self._woken = self._woken | {pid}
+        for name in WAKE_ATTRIBUTES:
+            AS.AXUIElementSetAttributeValue(root, name, True)
+        return True
+
+    def _wait_for_element(self, root: Any) -> Any:
+        give_up_at = time.monotonic() + WAKE_LIMIT_S
+        while time.monotonic() < give_up_at:
+            time.sleep(WAKE_POLL_S)
+            if (element := self._focused_element(root)) is not None:
+                return element
+        return None
+
     def _search_window(self, root: Any) -> Any:
         window = _attribute(root, "AXFocusedWindow")
         if window is None:
@@ -205,10 +336,15 @@ class MacBackend:
         return find_focused_text(window, _attribute, deadline=lambda: time.monotonic() > give_up_at)
 
     def insert_text(self, field: FocusedField, text: str) -> bool:
+        # Keystrokes, because web-based apps accept an Accessibility insert and ignore it.
+        # They go wherever the cursor is, so it must be in the field that was checked.
+        if _attribute(field.handle, "AXFocused") is not True:
+            AS.AXUIElementSetAttributeValue(field.handle, "AXFocused", True)
+        if _attribute(field.handle, "AXFocused") is not True:
+            raise BackendError("the cursor is not in the text field")
         before = _attribute(field.handle, "AXValue")
-        error = AS.AXUIElementSetAttributeValue(field.handle, "AXSelectedText", text)
-        if error != 0:
-            raise BackendError("the text could not be inserted")
+        for chunk in text_chunks(text):
+            self._type_chunk(chunk)
         if before is None:
             return False
         give_up_at = time.monotonic() + INSERT_CHECK_S
@@ -219,6 +355,17 @@ class MacBackend:
             if time.monotonic() >= give_up_at:
                 return False
             time.sleep(INSERT_POLL_S)
+
+    def _type_chunk(self, chunk: str) -> None:
+        units = len(chunk.encode("utf-16-le")) // 2
+        for down in (True, False):
+            event = Quartz.CGEventCreateKeyboardEvent(None, 0, down)
+            Quartz.CGEventSetFlags(event, 0)  # a held key must not turn text into shortcuts
+            Quartz.CGEventKeyboardSetUnicodeString(event, units, chunk)
+            _post(event)
+
+    def front_details(self, app: AppInfo) -> FrontDetails:
+        return read_front(self._app_root(app), _quick_attribute, secure_input=self.secure_input())
 
     def _app_root(self, app: AppInfo) -> Any:
         running = _on_main(lambda: _running(app.bundle_id))
@@ -245,7 +392,12 @@ class MacBackend:
         self.press_element(item)
 
     def read_screen(self, app: AppInfo) -> Screen:
-        window = _attribute(self._app_root(app), "AXFocusedWindow")
+        root = self._app_root(app)
+        if _attribute(root, "AXFocusedUIElement") is None:
+            running = _on_main(lambda: _running(app.bundle_id))
+            if running and self._wake(running[0].processIdentifier(), root):
+                time.sleep(WAKE_SETTLE_S)
+        window = _attribute(root, "AXFocusedWindow")
         if window is None:
             return Screen("", ())
         elements = screen_elements(window, _attribute, deadline=_deadline(TREE_READ_LIMIT_S))

@@ -13,8 +13,10 @@ MAC_MODULES = (
     "sayso.ui.overlay",
     "sayso.ui.permissions_mac",
     "sayso.ui.menubar",
+    "sayso.ui.settings_window",
     "sayso.actions.backend_mac",
     "keyring.backends.macOS",
+    "onnxruntime",
     "sayso.app",
 )
 

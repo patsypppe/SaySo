@@ -89,6 +89,13 @@ def is_terminal_field(field: FocusedField) -> bool:
     return field.label.strip().casefold().startswith("terminal")
 
 
+def may_read_selection(field: FocusedField | None, secure_input: bool) -> bool:
+    """Selected text is never read from a password box or a terminal."""
+    if secure_input or field is None:
+        return False
+    return field.subrole != SECURE_SUBROLE and not is_terminal_field(field)
+
+
 def press_block_reason(
     front: AppInfo | None,
     intended_id: str | None,

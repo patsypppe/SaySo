@@ -6,10 +6,11 @@ from typing import Any
 
 import AppKit
 import Foundation
+import objc
 import rumps
+import rumps.rumps
 
 from sayso.controller import State, UiUpdate
-from sayso.storage.transcripts import TranscriptStore
 from sayso.ui.permissions import (
     ACTION_ALLOW,
     Feature,
@@ -21,6 +22,7 @@ from sayso.ui.permissions import (
 from sayso.ui.permissions_mac import MacPermissions
 
 NAME = "SaySo"
+ICON = Path(__file__).parent / "assets" / "menubar.png"
 LAST_HEARD_CHARS = 60
 REFRESH_S = 3.0
 CHECK = "✓"
@@ -39,11 +41,12 @@ WORKING = (State.FINALIZING, State.ROUTING, State.THINKING, State.EXECUTING)
 
 
 def title_for(state: State, *, error: bool) -> str:
+    """The text beside the menu bar icon: nothing while ready."""
     if state is State.LISTENING:
-        return f"{NAME} ●"
+        return "●"
     if state in WORKING:
-        return f"{NAME} …"
-    return f"{NAME} !" if error else NAME
+        return "…"
+    return "!" if error else ""
 
 
 def _shorten(text: str) -> str:
@@ -51,24 +54,40 @@ def _shorten(text: str) -> str:
     return text if len(text) <= LAST_HEARD_CHARS else text[: LAST_HEARD_CHARS - 1] + "…"
 
 
+def applicationShouldHandleReopen_hasVisibleWindows_(
+    delegate: Any, _application: Any, _has_windows: bool
+) -> bool:
+    """Opening SaySo while it is running shows Settings: it has no other window."""
+    show = delegate._app.get("_open_settings")
+    if show is not None:
+        show()
+    return False
+
+
+# rumps owns the application delegate, so the handler is added to its class.
+objc.classAddMethods(rumps.rumps.NSApp, [applicationShouldHandleReopen_hasVisibleWindows_])
+
+
 class MenuBarApp(rumps.App):  # type: ignore[misc]
     def __init__(
         self,
         *,
         permissions: MacPermissions,
-        transcripts: TranscriptStore,
-        transcripts_enabled: Callable[[], bool],
-        set_transcripts_enabled: Callable[[bool], None],
         log_folder: Path,
         on_quit: Callable[[], None],
+        open_settings: Callable[[], None],
     ) -> None:
-        super().__init__(NAME, title=title_for(State.IDLE, error=False), quit_button=None)
+        super().__init__(
+            NAME,
+            title=title_for(State.IDLE, error=False),
+            icon=str(ICON),
+            template=True,  # macOS colours it to suit a light or dark menu bar
+            quit_button=None,
+        )
         self._permissions = permissions
-        self._transcripts = transcripts
-        self._transcripts_enabled = transcripts_enabled
-        self._set_transcripts_enabled = set_transcripts_enabled
         self._log_folder = log_folder
         self._on_quit = on_quit
+        self._open_settings = open_settings
         self._error = False
         self._status = rumps.MenuItem("Ready")
         self._state = State.IDLE
@@ -77,11 +96,7 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         self._last_heard = rumps.MenuItem("Last heard: nothing yet")
         self._last = rumps.MenuItem("Last result: nothing yet")
         self._permission_menu = rumps.MenuItem("Permissions")
-        self._save_item = rumps.MenuItem("Save test transcripts", callback=self._toggle_transcripts)
-        settings = rumps.MenuItem("Settings")
-        settings.add(self._save_item)
-        settings.add(rumps.MenuItem("What does this save?", callback=self._explain_transcripts))
-        settings.add(rumps.MenuItem("Delete saved test transcripts", callback=self._delete_transcripts))
+        settings = rumps.MenuItem("Settings…", callback=self._settings, key=",")
         self.menu = [
             self._status,
             self._last_heard,
@@ -122,7 +137,6 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         self._blocked = disabled.get(Feature.HOTKEY) or disabled.get(Feature.VOICE) or ""
         self._no_control = Feature.CONTROL in disabled
         self._render_status()
-        self._save_item.state = 1 if self._transcripts_enabled() else 0
 
     def _render_status(self) -> None:
         text = STATUS_TEXT[self._state]
@@ -153,15 +167,8 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
 
         return clicked
 
-    def _toggle_transcripts(self, sender: Any) -> None:
-        self._set_transcripts_enabled(not self._transcripts_enabled())
-        self.refresh_permissions()
-
-    def _explain_transcripts(self, _sender: Any) -> None:
-        rumps.alert("Test transcripts", self._transcripts.describe() + " It turns off when SaySo quits.")
-
-    def _delete_transcripts(self, _sender: Any) -> None:
-        self._transcripts.delete()
+    def _settings(self, _sender: Any) -> None:
+        self._open_settings()
 
     def _open_logs(self, _sender: Any) -> None:
         self._log_folder.mkdir(parents=True, exist_ok=True)

@@ -85,9 +85,9 @@ def test_sleep_while_held_cancels() -> None:
     assert signals == [HotkeySignal.PRESS, HotkeySignal.CANCEL]
 
 
-def test_tap_disabled_or_sleep_while_idle_is_none() -> None:
+def test_tap_disabled_while_idle_is_none_but_sleep_still_cancels() -> None:
     signals = feed_all(translator(), KeyEvent("tap_disabled", 0, 0), KeyEvent("sleep", 0, 0))
-    assert signals == [None, None]
+    assert signals == [None, HotkeySignal.CANCEL]
 
 
 def test_release_without_press_is_none() -> None:

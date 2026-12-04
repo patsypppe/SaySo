@@ -21,6 +21,7 @@ def test_action_names_match_spec():
         "reopen_tab",
         "scroll",
         "type_text",
+            "open_folder",
     }
 
 

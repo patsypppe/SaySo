@@ -274,3 +274,17 @@ def test_running_apps_are_looked_up_on_the_main_thread(
     nothing = AppInfo("Nothing", "local.sayso.nothing")  # no such app, so nothing happens
     getattr(backend_mac.MacBackend(), method)(nothing)
     assert reads == [[]]
+
+
+def test_opening_the_app_again_shows_settings() -> None:
+    import rumps.rumps
+
+    import sayso.ui.menubar  # noqa: F401  (adds the handler)
+
+    selector = b"applicationShouldHandleReopen:hasVisibleWindows:"
+    assert rumps.rumps.NSApp.instancesRespondToSelector_(selector)
+    shown = []
+    delegate = rumps.rumps.NSApp.alloc().init()
+    delegate._app = {"_open_settings": lambda: shown.append(True)}
+    delegate.applicationShouldHandleReopen_hasVisibleWindows_(None, False)
+    assert shown == [True]

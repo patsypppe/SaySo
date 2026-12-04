@@ -1,11 +1,11 @@
 """Fake backends. Tests never touch the real Mac."""
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 
-from sayso.actions.keys import Shortcut
 from sayso.controller import UiUpdate
-from sayso.models import AppInfo, FocusedField, Screen
+from sayso.evals.pretend_mac import PretendMac
+from sayso.voice.heard import Heard
 from sayso.voice.stt_base import SpeechError
 
 
@@ -24,139 +24,18 @@ class FakeClock:
         self._now += seconds
 
 
-class FakeBackend:
-    """A pretend Mac. Records every call that would change something.
-
-    activate() brings the app forward after `polls_to_front` front_app() calls,
-    unless activate_works is False; then only force_front() does, if force_works.
-    front_sequence values are returned first, one per front_app() call.
-    """
-
-    def __init__(
-        self,
-        front: AppInfo | None = None,
-        *,
-        running: Sequence[AppInfo] = (),
-        default_browser: AppInfo | None = None,
-        control: bool = True,
-        secure: bool = False,
-        field: FocusedField | None = None,
-        insert_ok: bool = True,
-        activate_works: bool = True,
-        force_works: bool = True,
-        polls_to_front: int = 0,
-        quits: bool = True,
-        front_sequence: Sequence[AppInfo | None] = (),
-        errors: Mapping[str, Exception] | None = None,
-        menus: Sequence[tuple[str, ...]] = (),
-        screen: Screen | None = None,
-    ) -> None:
-        self.front = front
-        self._menus = list(menus)
-        self._screen = screen or Screen("", ())
-        self._running = {app.bundle_id: app for app in running}
-        self._default_browser = default_browser
-        self._control = control
-        self._secure = secure
-        self._field = field
-        self._insert_ok = insert_ok
-        self._activate_works = activate_works
-        self._force_works = force_works
-        self._polls_to_front = polls_to_front
-        self._quits = quits
-        self._front_sequence = list(front_sequence)
-        self._errors = dict(errors or {})
-        self._pending: tuple[int, AppInfo] | None = None
-        self.calls: list[tuple[str, object]] = []
-
-    def changes(self) -> list[str]:
-        return [name for name, _ in self.calls]
-
-    def calls_to(self, name: str) -> list[object]:
-        return [value for called, value in self.calls if called == name]
-
-    def _call(self, name: str, value: object) -> None:
-        self.calls.append((name, value))
-        if name in self._errors:
-            raise self._errors[name]
-
-    def front_app(self) -> AppInfo | None:
-        if self._front_sequence:
-            return self._front_sequence.pop(0)
-        if self._pending is not None:
-            left, app = self._pending
-            if left <= 0:
-                self.front, self._pending = app, None
-            else:
-                self._pending = (left - 1, app)
-        return self.front
-
-    def running_apps(self) -> tuple[AppInfo, ...]:
-        return tuple(self._running.values())
-
-    def is_running(self, bundle_id: str) -> bool:
-        return bundle_id in self._running
-
-    def default_browser(self) -> AppInfo | None:
-        return self._default_browser
-
-    def can_control(self) -> bool:
-        return self._control
-
-    def activate(self, app: AppInfo) -> None:
-        self._call("activate", app)
-        self._running[app.bundle_id] = app
-        if self._activate_works:
-            self._pending = (self._polls_to_front, app)
-
-    def force_front(self, app: AppInfo) -> None:
-        self._call("force_front", app)
-        if self._force_works:
-            self.front = app
-
-    def quit(self, app: AppInfo) -> None:
-        self._call("quit", app)
-        if self._quits:
-            self._running.pop(app.bundle_id, None)
-
-    def open_url(self, url: str) -> None:
-        self._call("open_url", url)
-
-    def press(self, shortcut: Shortcut) -> None:
-        self._call("press", shortcut)
-
-    def scroll(self, pixels: int) -> None:
-        self._call("scroll", pixels)
-
-    def secure_input(self) -> bool:
-        return self._secure
-
-    def focused_field(self, app: AppInfo) -> FocusedField | None:
-        return self._field
-
-    def insert_text(self, field: FocusedField, text: str) -> bool:
-        self._call("insert_text", text)
-        return self._insert_ok
-
-    def menu_items(self, app: AppInfo) -> list[tuple[str, ...]]:
-        return list(self._menus)
-
-    def choose_menu(self, app: AppInfo, path: tuple[str, ...]) -> None:
-        self._call("choose_menu", path)
-
-    def read_screen(self, app: AppInfo) -> Screen:
-        return self._screen
-
-    def press_element(self, handle: object) -> None:
-        self._call("press_element", handle)
+# The pretend Mac lives with the scoring code, which uses it too.
+FakeBackend = PretendMac
 
 
 class RecordingProvider:
-    """A speech provider that records calls. finish() returns `text` or raises `error`."""
+    """A speech provider that records calls. finish() returns `text` or raises `error`.
+
+    `text` may be a Heard, to give the clues Apple would."""
 
     def __init__(
         self,
-        text: str = "",
+        text: str | Heard = "",
         *,
         error: Exception | None = None,
         start_error: Exception | None = None,
@@ -181,14 +60,14 @@ class RecordingProvider:
         if request_id == self._current:
             self.sent.append(chunk)
 
-    def finish(self, request_id: str) -> str:
+    def finish(self, request_id: str) -> Heard:
         self.finished += 1
         if request_id != self._current:
             raise SpeechError("no recording to finish")
         self._current = None
         if self.error is not None:
             raise self.error
-        return self.text
+        return self.text if isinstance(self.text, Heard) else Heard(self.text)
 
     def abort(self) -> None:
         self.aborted.append(self._current)
@@ -207,7 +86,10 @@ class FakeAudioSource:
         self._on_failure: Callable[[], None] | None = None
 
     def start(
-        self, on_chunk: Callable[[object], None], on_failure: Callable[[], None]
+        self,
+        on_chunk: Callable[[object], None],
+        on_failure: Callable[[], None],
+        on_samples: Callable[[object, float], None] | None = None,
     ) -> None:
         if self.start_error is not None:
             raise self.start_error
@@ -216,6 +98,7 @@ class FakeAudioSource:
         self._on_chunk = on_chunk
         self.chunk_callbacks.append(on_chunk)
         self._on_failure = on_failure
+        self.on_samples = on_samples
 
     def stop(self) -> None:
         if self.open:

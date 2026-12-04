@@ -10,6 +10,7 @@ from typing import Any
 
 import AVFoundation
 import Foundation
+import numpy as np
 
 from sayso.voice.audio_base import AudioChunk, AudioError
 
@@ -26,14 +27,19 @@ def microphone_status() -> int:
     )
 
 
-def peak_of(buffer: Any) -> float:
-    """The loudest sample in the first channel of an AVAudioPCMBuffer, 0.0 to 1.0."""
+def samples_of(buffer: Any) -> Any:
+    """A copy of the first channel of an AVAudioPCMBuffer, or None if it has none."""
     frames = int(buffer.frameLength())
     channels = buffer.floatChannelData()
     if frames == 0 or channels is None:
-        return 0.0
-    first = channels[0]
-    return float(max(abs(first[index]) for index in range(frames)))
+        return None
+    return np.frombuffer(channels[0].as_buffer(frames), dtype=np.float32).copy()
+
+
+def peak_of(buffer: Any) -> float:
+    """The loudest sample in the first channel, 0.0 to 1.0."""
+    samples = samples_of(buffer)
+    return 0.0 if samples is None else float(np.abs(samples).max())
 
 
 def _new_engine() -> Any:
@@ -54,9 +60,13 @@ class MacAudioSource:
         self._observer: Any = None
         self._restarts = 0
         self._peak = 0.0
+        self._on_samples: Callable[[Any, float], None] | None = None
 
     def start(
-        self, on_chunk: Callable[[AudioChunk], None], on_failure: Callable[[], None]
+        self,
+        on_chunk: Callable[[AudioChunk], None],
+        on_failure: Callable[[], None],
+        on_samples: Callable[[Any, float], None] | None = None,
     ) -> None:
         with self._lock:
             if self._engine is not None:
@@ -65,6 +75,7 @@ class MacAudioSource:
                 raise AudioError("microphone permission is not granted")
             self._peak = 0.0
             self._restarts = 0
+            self._on_samples = on_samples
             self._engine = self._open(on_chunk, on_failure)
 
     def _open(self, on_chunk: Callable[[AudioChunk], None], on_failure: Callable[[], None]) -> Any:
@@ -92,8 +103,14 @@ class MacAudioSource:
         if audio_format.sampleRate() <= 0 or audio_format.channelCount() == 0:
             raise AudioError("no microphone found")
 
+        rate = float(audio_format.sampleRate())
+
         def on_buffer(buffer: Any, when: Any) -> None:
-            self._peak = max(self._peak, peak_of(buffer))
+            samples = samples_of(buffer)
+            if samples is not None:
+                self._peak = max(self._peak, float(np.abs(samples).max()))
+                if self._on_samples is not None:
+                    self._on_samples(samples, rate)
             on_chunk(buffer)
 
         node.installTapOnBus_bufferSize_format_block_(BUS, BUFFER_FRAMES, audio_format, on_buffer)

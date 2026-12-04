@@ -38,19 +38,19 @@ def run(
 def test_open_is_verified_once_the_app_is_in_front(name: ActionName) -> None:
     backend = FakeBackend(front=NOTES, polls_to_front=3)
     assert run(backend, action(name, CHROME)) == ActionResult("verified")
-    assert backend.changes() == ["activate"]
+    assert backend.changes() == ["activate", "show_window"]
 
 
 def test_force_front_used_when_activate_is_not_enough() -> None:
     backend = FakeBackend(front=NOTES, running=[CHROME], activate_works=False)
     clock = FakeClock()
     assert run(backend, action(ActionName.OPEN_APP, CHROME), clock=clock).status == "verified"
-    assert backend.changes() == ["activate", "force_front"]
+    assert backend.changes() == ["activate", "force_front", "show_window"]
     assert 1.0 <= clock.monotonic() < 1.2
 
 
 def test_open_fails_after_the_timeout() -> None:
-    backend = FakeBackend(front=NOTES, activate_works=False, force_works=False)
+    backend = FakeBackend(front=NOTES, activate_works=False, force_works=False, dock_shows=False)
     clock = FakeClock()
     result = run(backend, action(ActionName.OPEN_APP, CHROME), clock=clock)
     assert (result.status, result.reason) == ("failed", "Google Chrome did not come to the front.")
@@ -118,14 +118,14 @@ def test_unsafe_site_url_is_blocked() -> None:
 def test_tab_action_brings_the_browser_forward_then_presses() -> None:
     backend = FakeBackend(front=NOTES, running=[CHROME])
     assert run(backend, action(ActionName.NEW_TAB, CHROME)).status == "sent_unconfirmed"
-    assert backend.changes() == ["activate", "press"]
+    assert backend.changes() == ["activate", "show_window", "press"]
     assert backend.calls_to("press") == [Shortcut("t", ("command",))]
 
 
 def test_new_tab_on_a_closed_browser_only_launches_it() -> None:
     backend = FakeBackend(front=NOTES, control=False)
     assert run(backend, action(ActionName.NEW_TAB, CHROME)) == ActionResult("verified")
-    assert backend.changes() == ["activate"]
+    assert backend.changes() == ["activate", "show_window"]
 
 
 def test_other_tab_action_on_a_closed_browser_does_nothing() -> None:

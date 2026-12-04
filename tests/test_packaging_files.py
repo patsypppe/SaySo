@@ -1,8 +1,14 @@
+import hashlib
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
+
+import pytest
 
 import sayso
+from sayso.voice import smart_turn
 
 ROOT = Path(__file__).parents[1]
 SPEC = ROOT / "packaging" / "SaySo.spec"
@@ -90,3 +96,73 @@ def test_the_build_script_signs_after_the_build_without_the_hardened_runtime() -
     signing = text.index('codesign --force --sign "$identity"')
     assert signing < text.index("codesign --verify")
     assert "--options" not in text
+
+
+def load_fetch_models() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "fetch_models", ROOT / "packaging" / "fetch_models.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_model_is_downloaded_once_and_only_kept_if_it_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    content = b"a pretend model"
+    monkeypatch.setattr(smart_turn, "MODEL_BYTES", len(content))
+    monkeypatch.setattr(smart_turn, "MODEL_SHA256", hashlib.sha256(content).hexdigest())
+    fetch = load_fetch_models().fetch
+    source = tmp_path / "source.onnx"
+    folder = tmp_path / "models"
+    source.write_bytes(b"something else")
+    with pytest.raises(ValueError):
+        fetch(folder, source.as_uri())
+    assert list(folder.iterdir()) == []
+    source.write_bytes(content)
+    assert fetch(folder, source.as_uri()) is True
+    assert (folder / smart_turn.MODEL_FILE).read_bytes() == content
+    source.unlink()
+    assert fetch(folder, source.as_uri()) is False  # a good file is already there
+
+
+def test_the_download_is_pinned_to_one_version() -> None:
+    url = load_fetch_models().URL
+    assert url.startswith("https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/")
+    assert "/main/" not in url and url.endswith(smart_turn.MODEL_FILE)
+
+
+def test_the_app_bundle_must_hold_the_right_model(tmp_path: Path) -> None:
+    bundle = tmp_path / "SaySo.app"
+    folder = bundle / "Contents" / "Resources" / "sayso" / "voice" / "models"
+    folder.mkdir(parents=True)
+    done = check(bundle)
+    assert done.returncode != 0 and smart_turn.MODEL_FILE in done.stderr
+    (folder / smart_turn.MODEL_FILE).write_bytes(b"not the model")
+    done = check(bundle)
+    assert done.returncode != 0 and smart_turn.MODEL_FILE in done.stderr
+    real = smart_turn.default_model_path()
+    if real.is_file():
+        (folder / smart_turn.MODEL_FILE).write_bytes(real.read_bytes())
+        assert check(bundle).returncode == 0
+
+
+def test_the_build_carries_the_model_without_unused_parts() -> None:
+    spec = SPEC.read_text(encoding="utf-8")
+    assert '("voice", "models")' in spec
+    for unused in ("onnxruntime.transformers", "onnxruntime.quantization", "sympy"):
+        assert unused in spec
+    assert 'startswith("libonnxruntime.")' in spec
+    assert '"LSMinimumSystemVersion": "14.0"' in spec
+    assert "THIRD_PARTY_NOTICES.md" in spec
+    script = BUILD_SCRIPT.read_text(encoding="utf-8")
+    assert script.index("fetch_models.py") < script.index("pyinstaller")
+    assert "src/sayso/voice/models/*.onnx" in (ROOT / ".gitignore").read_text(encoding="utf-8")
+
+
+def test_the_notices_name_what_ships() -> None:
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    for name in ("Smart Turn", "BSD 2-Clause", "Whisper", "ONNX Runtime", "NumPy"):
+        assert name in notices

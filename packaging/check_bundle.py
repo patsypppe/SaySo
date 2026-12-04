@@ -3,6 +3,7 @@
 Usage: python packaging/check_bundle.py <bundle folder>
 Checks file names (.env files, logs, transcripts) and looks for API keys inside
 files. It never prints a key, only the file that holds it.
+An .app bundle must also hold the expected Smart Turn model.
 """
 
 import fnmatch
@@ -10,9 +11,22 @@ import re
 import sys
 from pathlib import Path
 
+from sayso.voice.smart_turn import MODEL_FILE, check_model_file
+
 FORBIDDEN_NAMES = (".env", ".env.*", "*.log", "events.jsonl*", "test_transcripts*")
 KEY_PATTERN = re.compile(rb"sk-ant-[A-Za-z0-9_-]{10,}")
 MAX_SCAN_BYTES = 64 * 1024 * 1024
+
+
+def model_problems(bundle: Path) -> list[str]:
+    copies = [path for path in bundle.rglob(MODEL_FILE) if not path.is_symlink()]
+    if not copies:
+        return [f"{MODEL_FILE}: the Smart Turn model is missing"]
+    return [
+        f"{path.relative_to(bundle)}: not the expected model"
+        for path in copies
+        if check_model_file(path)
+    ]
 
 
 def problems(bundle: Path) -> list[str]:
@@ -25,6 +39,8 @@ def problems(bundle: Path) -> list[str]:
             found.append(f"{relative}: file that must not be shipped")
         elif path.stat().st_size <= MAX_SCAN_BYTES and KEY_PATTERN.search(path.read_bytes()):
             found.append(f"{relative}: looks like it contains an API key")
+    if bundle.suffix == ".app":
+        found += model_problems(bundle)
     return found
 
 

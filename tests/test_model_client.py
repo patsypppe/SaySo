@@ -135,3 +135,29 @@ def test_effort_is_sent_only_when_set(effort: str | None, sent: str | None) -> N
     opener = Opener(answer("ok"))
     ask(ModelClient(BASE, "m", KEY, timeout_s=15.0, effort=effort, opener=opener))
     assert json.loads(opener.requests[0].data).get("reasoning_effort") == sent
+
+
+@pytest.mark.parametrize(
+    ("usage", "counted"),
+    [
+        ({"prompt_tokens": 1800, "completion_tokens": 40}, [(1800, 40)]),
+        (None, []),
+        ({"prompt_tokens": "many"}, []),
+        ({"prompt_tokens": -3, "completion_tokens": 1}, []),
+    ],
+)
+def test_the_services_token_count_is_reported(usage: object, counted: list[object]) -> None:
+    target = client(Opener(answer("ok") | {"usage": usage}))
+    seen: list[tuple[int, int]] = []
+    target.on_usage = lambda used, made: seen.append((used, made))
+    ask(target)
+    assert seen == counted
+
+
+def test_tokens_are_counted_even_when_the_answer_cannot_be_read() -> None:
+    target = client(Opener({"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 1}}))
+    seen: list[tuple[int, int]] = []
+    target.on_usage = lambda used, made: seen.append((used, made))
+    with pytest.raises(ModelError):
+        ask(target)
+    assert seen == [(9, 1)]

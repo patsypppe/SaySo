@@ -18,6 +18,13 @@ TEXT = FocusedField("AXTextArea", "", True)
 SECRET = FocusedField("AXTextField", "AXSecureTextField", True)
 
 
+def make_actions(apps: tuple[AppInfo, ...]) -> tuple[AgentActions, FakeBackend]:
+    backend = FakeBackend(front=NOTES)
+    actions = AgentActions(backend, Executor(backend, FakeClock(), Config()), apps)
+    actions.begin(CancelToken())
+    return actions, backend
+
+
 def make(backend: FakeBackend, token: CancelToken | None = None) -> AgentActions:
     config = Config()
     actions = AgentActions(backend, Executor(backend, FakeClock(), config), APPS)
@@ -251,3 +258,25 @@ def test_looking_follows_a_switch_the_agent_itself_caused() -> None:
     backend.front = CODE
     assert actions.run("read_screen", {}).ok
     assert actions.run("press_keys", {"keys": "cmd+s"}).ok
+
+
+def test_the_assistant_may_give_a_near_name_and_is_told_which_app_it_was() -> None:
+    claude = AppInfo("Claude", "com.anthropic.claudefordesktop")
+    actions, backend = make_actions(apps=(claude, NOTES))
+    step = actions.run("open_app", {"name": "cloud"})
+    assert step.ok and step.text == "Claude is in front."
+    assert backend.calls_to("activate") == [claude]
+
+
+def test_close_names_are_listed_for_the_assistant_instead_of_guessed() -> None:
+    actions, backend = make_actions(apps=(AppInfo("Claude", "a"), AppInfo("Clawed", "b")))
+    step = actions.run("open_app", {"name": "cloud"})
+    assert not step.ok and step.text.startswith("No app has that name. Close names: ")
+    assert "Claude" in step.text and "Clawed" in step.text
+    assert backend.calls == []
+
+
+def test_the_assistant_cannot_quit_by_a_near_name() -> None:
+    actions, backend = make_actions(apps=(AppInfo("Claude", "a"),))
+    assert not actions.run("quit_app", {"name": "cloud"}).ok
+    assert backend.calls == []

@@ -15,8 +15,10 @@ MAX_WORDS_CHARS = 200
 
 HEADING = """
 Earlier requests, oldest first. Use them only to work out what the new request refers to,
-such as "it" or "that"; never carry them out again. After text was typed, "send it" means
-press return in that same app; if another app is in front now, do not press return."""
+such as "it" or "that"; never carry them out again. Only if the last one ends with a
+question you asked, the new words may be the answer: then do what is left of it.
+After text was typed, "send it" means press return in that same app; if another app is in
+front now, do not press return."""
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class Turn:
     did: tuple[str, ...]
     ok: bool
     at: float
+    asked: str = ""  # the question SaySo asked back, if it asked one
 
 
 class Memory:
@@ -33,8 +36,11 @@ class Memory:
         self._clock = clock
         self._turns: tuple[Turn, ...] = ()
 
-    def add(self, said: str, app: str, did: tuple[str, ...], ok: bool) -> None:
-        turn = Turn(said[:MAX_WORDS_CHARS], app, did, ok, self._clock.monotonic())
+    def add(
+        self, said: str, app: str, did: tuple[str, ...], ok: bool, asked: str = ""
+    ) -> None:
+        now = self._clock.monotonic()
+        turn = Turn(said[:MAX_WORDS_CHARS], app, did, ok, now, asked[:MAX_WORDS_CHARS])
         self._turns = (*self._recent(), turn)[-KEEP:]
 
     def summary(self) -> str:
@@ -42,6 +48,7 @@ class Memory:
         lines = [
             f"- in {turn.app}: {json.dumps(turn.said)} -> {', '.join(turn.did) or 'nothing'}"
             f" ({'done' if turn.ok else 'failed'})"
+            + (f"; SaySo asked: {json.dumps(turn.asked)}" if turn.asked else "")
             for turn in self._recent()
         ]
         return "\n".join([HEADING, *lines]) if lines else ""

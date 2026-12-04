@@ -12,6 +12,7 @@ from sayso.actions.backend_base import ActionBackend, BackendError
 from sayso.actions.keys import shortcut_for
 from sayso.clock import Clock
 from sayso.models import Action, ActionName, ActionResult, AppInfo
+from sayso.policy import app_refusal, folder_app_refusal
 from sayso.safety import (
     field_block_reason,
     keys_block_reason,
@@ -24,10 +25,13 @@ from sayso.storage.config import Config
 
 POLL_S = 0.05
 FALLBACK_AFTER_S = 1.0
+VIEW_WAIT_S = 1.0  # long enough for the slide to another desktop
+DOCK_WAIT_S = 1.5
 SEARCH_URL = "https://www.google.com/search?q="
 NEEDS_ACCESSIBILITY = ActionResult("blocked", "Allow Accessibility in Permissions.")
 SENT = ActionResult("sent_unconfirmed")
 VERIFIED = ActionResult("verified")
+FINDER = AppInfo("Finder", "com.apple.finder")
 
 
 class _Cancelled(Exception):
@@ -82,8 +86,20 @@ def _app(action: Action) -> AppInfo:
     return AppInfo(args["name"], args["bundle_id"], args.get("path"))
 
 
+def _unseen(app: AppInfo) -> str:
+    return f"{app.name} is open, but its window did not come into view."
+
+
 class Executor:
-    def __init__(self, backend: ActionBackend, clock: Clock, config: Config) -> None:
+    def __init__(
+        self,
+        backend: ActionBackend,
+        clock: Clock,
+        config: Config,
+        *,
+        on_event: Callable[[str], None] = lambda _: None,
+    ) -> None:
+        self._on_event = on_event
         self._backend = backend
         self._clock = clock
         self._config = config
@@ -91,6 +107,14 @@ class Executor:
     @property
     def backend(self) -> ActionBackend:
         return self._backend
+
+    @property
+    def config(self) -> Config:
+        return self._config
+
+    def _off_limits(self, app: AppInfo | None) -> ActionResult | None:
+        refused = None if app is None else app_refusal(app, self._config)
+        return None if refused is None else ActionResult("blocked", refused)
 
     def run(self, action: Action, token: CancelToken) -> ActionResult:
         handlers: dict[ActionName, Callable[[Action, CancelToken], ActionResult]] = {
@@ -101,6 +125,7 @@ class Executor:
             ActionName.SEARCH_GOOGLE: self._search,
             ActionName.SCROLL: self._scroll,
             ActionName.TYPE_TEXT: self._type,
+            ActionName.OPEN_FOLDER: self._folder,
         }
         try:
             _check(token)
@@ -126,34 +151,73 @@ class Executor:
                 return False
             self._clock.sleep(POLL_S)
 
-    def _bring_front(self, app: AppInfo, token: CancelToken) -> bool:
-        _change(token, lambda: self._backend.activate(app))
-        next_force = self._clock.monotonic() + FALLBACK_AFTER_S
+    def _bring_front(self, app: AppInfo, token: CancelToken, *, activate: bool = True) -> str:
+        """Bring the app forward where the owner can watch.
+
+        Returns "shown", "unseen" (in front, but no window to be seen) or "not_front".
+        macOS may ignore a background app that asks for another to come forward, so the
+        Dock icon is pressed when asking was not enough.
+        """
+        next_force = self._clock.monotonic()
+        if activate:
+            _change(token, lambda: self._backend.activate(app))
+            next_force += FALLBACK_AFTER_S
+        forced = docked = False
 
         def front() -> bool:
-            nonlocal next_force
+            nonlocal next_force, forced, docked
             if self._is_front(app):
                 return True
             if self._clock.monotonic() >= next_force:
                 next_force += FALLBACK_AFTER_S
                 if self._backend.is_running(app.bundle_id):
-                    _change(token, lambda: self._backend.force_front(app))
+                    if forced and not docked:
+                        docked = True
+                        self._press_dock(app, token)
+                    else:
+                        forced = True
+                        _change(token, lambda: self._backend.force_front(app))
             return False
 
-        return self._wait(front, self._config.app_front_timeout_s, token)
+        if not self._wait(front, self._config.app_front_timeout_s, token):
+            return "not_front"
+        _change(token, lambda: self._backend.show_window(app))
+
+        def seen() -> bool:
+            return self._backend.window_in_view(app)
+
+        if self._wait(seen, VIEW_WAIT_S, token):
+            return "shown"
+        if not docked:
+            self._press_dock(app, token)
+            if self._wait(seen, DOCK_WAIT_S, token):
+                return "shown"
+        self._on_event("window_unseen")
+        return "unseen"
+
+    def _press_dock(self, app: AppInfo, token: CancelToken) -> None:
+        _change(token, lambda: self._backend.press_dock_icon(app))
+        self._on_event("dock_used")
 
     # --- one method per kind of action ---
 
     def _open(self, action: Action, token: CancelToken) -> ActionResult:
         app = _app(action)
-        if self._bring_front(app, token):
+        if blocked := self._off_limits(app):
+            return blocked
+        shown = self._bring_front(app, token)
+        if shown == "shown":
             return VERIFIED
+        if shown == "unseen":
+            return ActionResult("sent_unconfirmed", _unseen(app))
         return ActionResult("failed", f"{app.name} did not come to the front.")
 
     def _quit(self, action: Action, token: CancelToken) -> ActionResult:
         app = _app(action)
         if refused := quit_block_reason(app):
             return ActionResult("blocked", refused)
+        if blocked := self._off_limits(app):
+            return blocked
         if not self._backend.is_running(app.bundle_id):
             return ActionResult("failed", f"{app.name} is not running.")
         _change(token, lambda: self._backend.quit(app))
@@ -171,7 +235,13 @@ class Executor:
     def _open_url(self, url: str, token: CancelToken) -> ActionResult:
         if refused := url_block_reason(url):
             return ActionResult("blocked", refused)
+        browser = self._backend.default_browser()
+        if blocked := self._off_limits(browser):
+            return blocked
         _change(token, lambda: self._backend.open_url(url))
+        if browser:
+            # openURL has already launched it; activating again could add a blank window.
+            self._bring_front(browser, token, activate=False)
         return SENT
 
     def _site(self, action: Action, token: CancelToken) -> ActionResult:
@@ -180,15 +250,32 @@ class Executor:
     def _search(self, action: Action, token: CancelToken) -> ActionResult:
         return self._open_url(SEARCH_URL + quote_plus(action.args["query"]), token)
 
+    def _folder(self, action: Action, token: CancelToken) -> ActionResult:
+        args = action.args
+        path = args["path"]
+        # Only folders the owner added, checked now: it may have been removed since.
+        if path not in {folder.path for folder in self._config.folders}:
+            return ActionResult("blocked", "That folder is not in SaySo Settings.")
+        app = None
+        if "bundle_id" in args:
+            app = AppInfo(args["app_name"], args["bundle_id"], args.get("app_path"))
+            if refused := folder_app_refusal(app, self._config):
+                return ActionResult("blocked", refused)
+        _change(token, lambda: self._backend.open_folder(path, app))
+        self._bring_front(app or FINDER, token, activate=False)
+        return SENT
+
     def _tab(self, action: Action, token: CancelToken) -> ActionResult:
         app = _app(action)
+        if blocked := self._off_limits(app):
+            return blocked
         if not self._backend.is_running(app.bundle_id):
             if action.name is ActionName.NEW_TAB:  # launching it is enough
                 return self._open(action, token)
             return ActionResult("failed", f"{app.name} is not running.")
         if not self._backend.can_control():
             return NEEDS_ACCESSIBILITY
-        if not self._bring_front(app, token):
+        if self._bring_front(app, token) == "not_front":
             return ActionResult("failed", f"{app.name} did not come to the front.")
         _check(token)
         if refused := keys_block_reason(self._backend.front_app(), app.bundle_id):
@@ -199,14 +286,17 @@ class Executor:
     def _scroll(self, action: Action, token: CancelToken) -> ActionResult:
         if not self._backend.can_control():
             return NEEDS_ACCESSIBILITY
+        if blocked := self._off_limits(self._backend.front_app()):
+            return blocked
         sign = 1 if action.args["direction"] == "down" else -1
         _change(token, lambda: self._backend.scroll(sign * self._config.scroll_pixels))
         return SENT
 
     def _typing_refusal(self, intended_id: str | None) -> str | None:
-        return typing_block_reason(
-            self._backend.front_app(), intended_id, self._backend.secure_input()
-        )
+        front = self._backend.front_app()
+        if refused := typing_block_reason(front, intended_id, self._backend.secure_input()):
+            return refused
+        return None if front is None else app_refusal(front, self._config)
 
     def _type(self, action: Action, token: CancelToken) -> ActionResult:
         if not self._backend.can_control():
@@ -219,6 +309,8 @@ class Executor:
         refused = typing_block_reason(front, intended, self._backend.secure_input())
         if refused or front is None:
             return ActionResult("blocked", refused or "Could not tell which app is in front.")
+        if blocked := self._off_limits(front):
+            return blocked
         field = self._backend.focused_field(front)
         refused = field_block_reason(field)
         if refused or field is None:

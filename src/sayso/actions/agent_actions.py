@@ -4,20 +4,29 @@ Every rule is checked here or in the executor, never left to the model. The
 front app is remembered and rechecked before keys, menus, clicks and typing.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from sayso.actions.backend_base import ActionBackend, BackendError
 from sayso.actions.executor import CancelToken, Executor
 from sayso.actions.keys import parse_keys
-from sayso.brain.apps import find_apps
+from sayso.brain.apps import find_apps, normalize_name
+from sayso.brain.fuzzy import pick, rank
 from sayso.models import Action, ActionName, AppInfo, ScreenElement
+from sayso.policy import (
+    app_refusal,
+    click_refusal,
+    key_refusal,
+    link_refusal,
+    menu_path_refusal,
+)
 from sayso.safety import (
     TERMINAL_IDS,
     menu_block_reason,
     press_block_reason,
     url_block_reason,
 )
+from sayso.storage.lessons import Lesson
 
 MAX_RESULT_CHARS = 8000
 
@@ -49,6 +58,8 @@ def step_phrase(tool: str, args: object) -> str:
         return f"press {str(get('keys', ''))[:30]}"
     if tool in ("open_app", "quit_app"):
         return f"{tool.split('_')[0]} {str(get('name', ''))[:40]}"
+    if tool == "open_folder":
+        return f"open folder {str(get('name', ''))[:40]}"
     if tool == "choose_menu_item":
         return f"menu {str(get('path', ''))[:60]}"
     return {
@@ -68,11 +79,13 @@ class AgentActions:
         executor: Executor,
         apps: tuple[AppInfo, ...],
         aliases: dict[str, str] | None = None,
+        lessons: Sequence[Lesson] = (),
     ) -> None:
         self._backend = backend
         self._executor = executor
         self.apps = apps
         self._aliases = aliases or {}
+        self._lessons = {normalize_name(item.heard): item for item in lessons}
         self._token = CancelToken()
         self._intended: AppInfo | None = None
         self._elements: tuple[ScreenElement, ...] = ()
@@ -101,6 +114,7 @@ class AgentActions:
             "click_element": self._click_element,
             "scroll": self._scroll,
             "open_url": self._open_url,
+            "open_folder": self._open_folder,
         }
         phrase = step_phrase(tool, args)
         try:
@@ -136,6 +150,12 @@ class AgentActions:
             raise _Refused("The front app changed, so SaySo stopped.", stop=True)
         return front
 
+    def _allowed(self, app: AppInfo) -> AppInfo:
+        """The owner's switches, applied to every look at or action on an app."""
+        if refused := app_refusal(app, self._executor.config):
+            raise _Refused(refused)
+        return app
+
     def _need_control(self) -> None:
         if not self._backend.can_control():
             raise _Refused("Allow Accessibility in Permissions.", stop=True)
@@ -147,12 +167,34 @@ class AgentActions:
         if result.status in ("blocked", "failed"):
             raise _Refused(result.reason)
 
-    def _named_app(self, args: object) -> AppInfo:
+    def _named_app(self, args: object, *, near: bool = False) -> AppInfo:
+        """`near` also takes a clearly close name. It is left off for quitting."""
         spoken = str(_argument(args, "name", str))
         found = find_apps(spoken, self.apps, self._aliases)
-        if len(found) != 1:
-            raise _Refused("No single installed app has that name.")
-        return found[0]
+        if len(found) == 1:
+            return found[0]
+        if not found and near:
+            if taught := self._taught(spoken, "app"):
+                for app in self.apps:
+                    if app.bundle_id == taught:
+                        return app
+            return self._near(spoken, [(app.name, app) for app in self.apps], "app")
+        raise _Refused("No single installed app has that name.")
+
+    def _taught(self, spoken: str, kind: str) -> str | None:
+        """The target the owner taught for these words. Never asked for when quitting."""
+        lesson = self._lessons.get(normalize_name(spoken))
+        return lesson.target if lesson and lesson.kind == kind else None
+
+    @staticmethod
+    def _near[T](spoken: str, names: list[tuple[str, T]], kind: str) -> T:
+        ranked = rank(spoken, names)
+        if best := pick(ranked):
+            return best.target
+        if ranked:
+            close = ", ".join(candidate.name for candidate in ranked)
+            raise _Refused(f"No {kind} has that name. Close names: {close}.")
+        raise _Refused(f"No {kind} has that name.")
 
     @staticmethod
     def _app_args(app: AppInfo) -> dict[str, str]:
@@ -162,7 +204,7 @@ class AgentActions:
     # --- one method per tool ---
 
     def _open_app(self, args: object) -> str:
-        app = self._named_app(args)
+        app = self._named_app(args, near=True)
         self._execute(ActionName.OPEN_APP, self._app_args(app))
         self._intended, self._elements = app, ()
         return f"{app.name} is in front."
@@ -178,7 +220,10 @@ class AgentActions:
         if shortcut is None:
             raise _Refused("Use one key with modifiers, such as cmd+shift+p or return.")
         self._need_control()
-        front = self._front_app()
+        front = self._allowed(self._front_app())
+        refused = key_refusal(front, shortcut.key, shortcut.modifiers, self._executor.config)
+        if refused:
+            raise _Refused(refused)
         field = self._backend.focused_field(front)
         refused = press_block_reason(
             self._front_app(),
@@ -202,7 +247,7 @@ class AgentActions:
 
     def _list_menu(self, args: object) -> str:
         self._need_control()
-        items = self._backend.menu_items(self._look())
+        items = self._backend.menu_items(self._allowed(self._look()))
         listing = "\n".join(" > ".join(path) for path in items)
         return listing or "No menu items could be read."
 
@@ -210,7 +255,7 @@ class AgentActions:
         wanted = [part.strip().rstrip("….").casefold()
                   for part in str(_argument(args, "path", str)).split(">")]
         self._need_control()
-        front = self._front_app()
+        front = self._allowed(self._front_app())
         path = next(
             (
                 path
@@ -221,7 +266,8 @@ class AgentActions:
         )
         if path is None:
             raise _Refused("No such menu item. Use list_menu and copy a path exactly.")
-        if refused := menu_block_reason(front, path):
+        config = self._executor.config
+        if refused := menu_block_reason(front, path) or menu_path_refusal(front, path, config):
             raise _Refused(refused)
         self._front_app()
         self._claim()
@@ -229,8 +275,10 @@ class AgentActions:
         return "Chosen. Look at the screen if the result matters."
 
     def _read_screen(self, args: object) -> str:
+        if not self._executor.config.screen_reading:
+            raise _Refused("Screen reading is switched off in SaySo Settings.")
         self._need_control()
-        front = self._look()
+        front = self._allowed(self._look())
         if front.bundle_id in TERMINAL_IDS:
             raise _Refused("SaySo does not read terminal windows.")
         screen = self._backend.read_screen(front)
@@ -246,9 +294,12 @@ class AgentActions:
         if not 1 <= number <= len(self._elements):
             raise _Refused("No element with that id. Use read_screen first.")
         self._need_control()
-        self._front_app()
+        front = self._allowed(self._front_app())
+        element = self._elements[number - 1]
+        if refused := click_refusal(front, element.label, self._executor.config):
+            raise _Refused(refused)
         self._claim()
-        self._backend.press_element(self._elements[number - 1].handle)
+        self._backend.press_element(element.handle)
         return "Clicked. Read the screen again before using another id."
 
     def _scroll(self, args: object) -> str:
@@ -260,8 +311,23 @@ class AgentActions:
 
     def _open_url(self, args: object) -> str:
         url = str(_argument(args, "url", str))
-        if refused := url_block_reason(url):
+        if refused := url_block_reason(url) or link_refusal(url, self._executor.config):
             raise _Refused(refused)
-        self._claim()
-        self._backend.open_url(url)
+        self._execute(ActionName.OPEN_SITE, {"url": url})
+        self._elements, self._may_switch = (), True
+        browser, front = self._backend.default_browser(), self._backend.front_app()
+        if browser and front and front.bundle_id == browser.bundle_id:
+            self._intended, self._may_switch = front, False  # SaySo brought it forward
         return "Opened in the default browser. Read the screen to check."
+
+    def _open_folder(self, args: object) -> str:
+        wanted = str(_argument(args, "name", str)).strip().casefold()
+        folders = self._executor.config.folders
+        folder = next((f for f in folders if f.name.casefold() == wanted), None)
+        if folder is None and (taught := self._taught(wanted, "folder")):
+            folder = next((f for f in folders if f.name == taught), None)
+        if folder is None:
+            folder = self._near(wanted, [(f.name, f) for f in folders], "saved folder")
+        self._execute(ActionName.OPEN_FOLDER, {"name": folder.name, "path": folder.path})
+        self._elements, self._may_switch = (), True
+        return f"Opened the {folder.name} folder in Finder."

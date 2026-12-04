@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import Protocol
 
 from sayso.voice.audio_base import AudioChunk
+from sayso.voice.heard import Heard
 
 InterimCallback = Callable[[str, str], None]  # (request_id, text)
 
@@ -25,8 +26,8 @@ class SpeechProvider(Protocol):
         """Add audio to that recording. Never feeds a different one."""
         ...
 
-    def finish(self, request_id: str) -> str:
-        """End that recording and wait for its text. Raises SpeechError if it is gone."""
+    def finish(self, request_id: str) -> Heard:
+        """End that recording and wait for what was heard. Raises SpeechError if it is gone."""
         ...
 
     def abort(self) -> None: ...

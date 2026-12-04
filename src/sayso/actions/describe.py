@@ -17,14 +17,16 @@ _PHRASES = {
     ActionName.REOPEN_TAB: "reopen tab in {name}",
     ActionName.SCROLL: "scroll {direction}",
     ActionName.TYPE_TEXT: "typing",
+    ActionName.OPEN_FOLDER: "open the {name} folder",
 }
 _VERIFIED = {
     ActionName.OPEN_APP: "Opened {name}.",
     ActionName.SWITCH_APP: "Switched to {name}.",
     ActionName.QUIT_APP: "Quit {name}.",
     ActionName.NEW_TAB: "Opened {name}.",  # only verified when it had to be launched
-    ActionName.TYPE_TEXT: "Typed the text.",
 }
+# Typing never presses Return, so say that and how to do it.
+TYPED = "Typed, not sent. Say “send it” to send."
 
 
 def phrase(action: Action) -> str:
@@ -33,6 +35,8 @@ def phrase(action: Action) -> str:
 
 
 def describe(action: Action, result: ActionResult) -> str:
+    if action.name is ActionName.TYPE_TEXT and result.status in ("verified", "sent_unconfirmed"):
+        return f"{TYPED} {result.reason}".rstrip()
     if result.status == "verified":
         wording = _VERIFIED.get(action.name)
         return f"Done: {phrase(action)}." if wording is None else wording.format_map(action.args)

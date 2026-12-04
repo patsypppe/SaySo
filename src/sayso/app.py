@@ -12,27 +12,41 @@ from sayso.action_thread import ActionThread
 from sayso.actions.backend_mac import MacBackend
 from sayso.actions.executor import Executor
 from sayso.brain.agent import Agent
-from sayso.brain.apps import AppCache
+from sayso.brain.apps import AppCache, merge_apps
+from sayso.brain.router import RouteContext
 from sayso.clock import SystemClock
 from sayso.command import context_from
 from sayso.controller import Controller, State, UiUpdate
 from sayso.model_setup import SetupError, build_model
 from sayso.runner import Runner
-from sayso.storage.config import default_config_path, load_config
+from sayso.storage.config import Config, default_config_path, load_config
 from sayso.storage.eventlog import EventLog, default_log_path
+from sayso.storage.history import (
+    HistoryStore,
+    UsageMeter,
+    default_history_path,
+    default_usage_path,
+)
+from sayso.storage.lessons import LessonStore, default_lessons_path
+from sayso.storage.live import LiveConfig
 from sayso.storage.keys import default_key_store
 from sayso.storage.transcripts import TranscriptStore, default_transcripts_path
 from sayso.ui.menubar import MenuBarApp
 from sayso.ui.overlay import Overlay
-from sayso.ui.permissions import Permission, PermissionState
+from sayso.ui.permissions import Permission, PermissionState, describe_permissions
 from sayso.ui.permissions_mac import MacPermissions
+from sayso.ui.settings_model import SettingsService
+from sayso.ui.settings_window import SettingsWindow, pick_folder
 from sayso.voice.audio import MacAudioSource
+from sayso.voice.custom_lm import CustomSpeech, command_phrases, default_speech_cache
 from sayso.voice.hotkey import HotkeySignal, HotkeyTranslator, lookup_hotkey
 from sayso.voice.hotkey_tap import EventTap, HotkeyError, input_monitoring_allowed
-from sayso.voice.stt_apple import AppleSpeechProvider
+from sayso.voice.smart_turn import SmartTurnJudge, default_model_path
+from sayso.voice.stt_apple import AppleSpeechProvider, compile_custom_model
 from sayso.voice.vocabulary import build_contextual_strings
 
 FIRST_RUN_DELAY_S = 1.0
+SHOW_WINDOW_DELAY_S = 0.3
 TAP_RETRY_S = 3.0
 APP_REFRESH_S = 60.0
 STARTUP_ID = "startup"
@@ -93,7 +107,7 @@ def _start_timer(seconds: float, action: Callable[[], None], *, once: bool) -> A
 def run() -> int:
     clock = SystemClock()
     loaded = load_config(default_config_path())
-    config = loaded.config
+    config = LiveConfig(loaded.config)  # the settings window swaps this while running
     try:
         spec = lookup_hotkey(config.hotkey)
     except ValueError as error:
@@ -103,7 +117,10 @@ def run() -> int:
     log.log(None, "app_started")
     save_transcripts = threading.Event()
     store = TranscriptStore(default_transcripts_path(), save_transcripts.is_set)
-    ui = MainThreadUi(Overlay())
+    history = HistoryStore(default_history_path(), lambda: config.keep_history)
+    meter = UsageMeter(default_usage_path())
+    lessons = LessonStore(default_lessons_path())
+    ui = MainThreadUi(Overlay(config))
     apps = AppCache()
     apps.start_refreshing(APP_REFRESH_S)
     app_names = sorted(app.name for app in apps.apps)
@@ -113,23 +130,42 @@ def run() -> int:
     agent, model_problem = None, None
     try:
         model = build_model(config, default_key_store())
+        if model is not None:
+            model.on_usage = meter.add
         agent = None if model is None else Agent(model, config)
     except SetupError as error:
         log.log(None, "failed", reason="model_setup")
         model_problem = f"Only exact commands work: {error}."
+    # Loading checks and warms up the model; until then the word rules decide alone.
+    judge = SmartTurnJudge(default_model_path(), log)
+    threading.Thread(target=judge.load, daemon=True, name="sayso-turn-load").start()
+    tuned_speech = CustomSpeech(
+        config,
+        default_speech_cache(),
+        lambda: command_phrases(config, app_names),
+        compile_custom_model,
+        log,
+    )
     controller = Controller(
         clock=clock,
-        provider=AppleSpeechProvider(config, build_contextual_strings(config, app_names)),
+        provider=AppleSpeechProvider(
+            config, build_contextual_strings(config, app_names), tuned_speech
+        ),
         audio=MacAudioSource(),
         ui=ui,
         log=log,
         config=config,
         background=ThreadBackground(),
         transcripts=store,
-        executor=Executor(backend, clock, config),
+        executor=Executor(backend, clock, config, on_event=lambda name: log.log(None, name)),
         context=context_from(config, lambda: apps.apps, backend),
         actions=actions,
         agent=agent,
+        judge=judge,
+        history=history,
+        meter=meter,
+        lessons=lessons,
+        names=lambda: RouteContext(apps.apps, config.aliases, config.sites, folders=config.folders),
     )
     runner = Runner(controller, HotkeyTranslator(spec))
     runner.start()
@@ -144,13 +180,51 @@ def run() -> int:
         apps.stop()
         log.log(None, "app_stopped")
 
+    def open_logs() -> None:
+        folder = default_log_path().parent
+        folder.mkdir(parents=True, exist_ok=True)
+        backend.open_folder(str(folder), None)
+
+    def settings_changed(old: Config, new: Config) -> None:
+        log.log(None, "settings_changed")
+        if old.listen_mode != new.listen_mode:
+            controller.on_signal(HotkeySignal.CANCEL)  # never stay listening in the old mode
+
+    def request_permission(name: str) -> None:
+        permission = Permission(name)
+        if permissions.current_states()[permission] is PermissionState.NOT_ASKED:
+            permissions.request(permission, menu.refresh_permissions)
+        else:
+            permissions.open_settings(permission)
+
+    def set_transcripts(on: bool) -> None:
+        save_transcripts.set() if on else save_transcripts.clear()
+
+    settings = SettingsWindow(
+        SettingsService(
+            config,
+            default_config_path(),
+            apps=lambda: merge_apps(apps.apps, backend.running_apps()),
+            permissions=lambda: describe_permissions(permissions.current_states()),
+            pick_folder=pick_folder,
+            transcripts_on=save_transcripts.is_set,
+            set_transcripts=set_transcripts,
+            delete_transcripts=store.delete,
+            open_logs=open_logs,
+            request_permission=request_permission,
+            on_change=settings_changed,
+            locked=loaded.warning,
+            model_ready=agent is not None,
+            history=history,
+            usage=meter,
+            lessons=lessons,
+        )
+    )
     menu = MenuBarApp(
         permissions=permissions,
-        transcripts=store,
-        transcripts_enabled=save_transcripts.is_set,
-        set_transcripts_enabled=lambda on: save_transcripts.set() if on else save_transcripts.clear(),
         log_folder=default_log_path().parent,
         on_quit=quit_app,
+        open_settings=settings.show,
     )
     ui.attach(menu)
     for problem in (loaded.warning, model_problem):
@@ -165,6 +239,8 @@ def run() -> int:
                 log.log(None, "failed", reason="tap_install_failed")
 
     try_install_tap()
+    # Opening SaySo should show something, not only add a small menu bar icon.
+    _start_timer(SHOW_WINDOW_DELAY_S, settings.show, once=True)
     _start_timer(TAP_RETRY_S, try_install_tap, once=False)
     _start_timer(FIRST_RUN_DELAY_S, _ask_for_missing_permissions(permissions, menu), once=True)
     menu.run()

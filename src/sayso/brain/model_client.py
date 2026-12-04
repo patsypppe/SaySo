@@ -7,6 +7,7 @@ messages never repeat anything the server said.
 import json
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from typing import Any, Protocol
 
 from sayso.brain.keepalive import KeepAliveOpener
@@ -66,6 +67,8 @@ class ModelClient:
         self._key = key
         self._timeout_s = timeout_s
         self.effort = effort  # how long the model may think before answering
+        # Told the input and output tokens the service counted for each answer.
+        self.on_usage: Callable[[int, int], None] | None = None
         self._opener = opener or _default_opener()
 
     def chat(
@@ -91,7 +94,11 @@ class ModelClient:
                 "User-Agent": USER_AGENT,
             },
         )
-        return _message_of(self._send(request))
+        raw = self._send(request)
+        # Before reading the answer: the tokens were used even if it cannot be read.
+        if self.on_usage is not None and (used := _usage_of(raw)) is not None:
+            self.on_usage(*used)
+        return _message_of(raw)
 
     def _send(self, request: urllib.request.Request) -> bytes:
         # "from None": the original error may carry the address, headers or server text.
@@ -107,6 +114,19 @@ class ModelClient:
             raise ModelError(TOO_SLOW) from None
         except Exception:  # noqa: BLE001 - any other network or protocol failure
             raise ModelError(UNREACHABLE) from None
+
+
+def _usage_of(raw: bytes) -> tuple[int, int] | None:
+    if len(raw) > MAX_REPLY_BYTES:
+        return None
+    try:
+        usage = json.loads(raw)["usage"]
+        counts = usage["prompt_tokens"], usage["completion_tokens"]
+    except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+        return None
+    if all(type(count) is int and count >= 0 for count in counts):
+        return counts
+    return None
 
 
 def _message_of(raw: bytes) -> tuple[dict[str, Any], str]:

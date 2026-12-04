@@ -27,7 +27,7 @@ open: an unsent message, an unsaved document you care about, a payment page.
 1. Open **Keychain Access**. Menu: Keychain Access > Certificate Assistant > Create a
    Certificate. (If you cannot find Keychain Access, search for it with Spotlight.)
 2. Name `SaySo Local`, Identity Type **Self Signed Root**, Certificate Type **Code Signing**.
-3. Build with `SAYSO_SIGN_IDENTITY="SaySo Local" ./packaging/build_dev_app.sh`. macOS may ask
+3. Run `./packaging/build_dev_app.sh`; it signs with `SaySo Local` by itself. macOS may ask
    to let `codesign` use the key: choose Always Allow.
 4. Reset and allow the permissions once more. Later signed builds should keep them.
 

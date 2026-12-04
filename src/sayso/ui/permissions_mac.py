@@ -71,7 +71,9 @@ class MacPermissions:
             Speech.SFSpeechRecognizer.requestAuthorization_(finished)
         elif permission is Permission.INPUT_MONITORING:
             self._asked_input_monitoring = True
-            request_input_monitoring()
+            # macOS refuses at once with no pop-up, so take the owner to the switch.
+            if not request_input_monitoring():
+                self.open_settings(permission)
             finished()
         else:
             self._asked_accessibility = True

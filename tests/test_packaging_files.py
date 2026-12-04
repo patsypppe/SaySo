@@ -81,6 +81,12 @@ def test_missing_bundle_fails(tmp_path: Path) -> None:
     assert check(tmp_path / "nope").returncode != 0
 
 
-def test_spec_takes_an_optional_signing_identity() -> None:
-    text = SPEC.read_text(encoding="utf-8")
-    assert 'codesign_identity=os.environ.get("SAYSO_SIGN_IDENTITY") or None' in text
+def test_the_build_script_signs_after_the_build_without_the_hardened_runtime() -> None:
+    # PyInstaller's own signing adds the hardened runtime, which blocks the microphone
+    # without extra entitlements.
+    assert "codesign_identity" not in SPEC.read_text(encoding="utf-8")
+    text = BUILD_SCRIPT.read_text(encoding="utf-8")
+    assert "SAYSO_SIGN_IDENTITY" in text and "SaySo Local" in text
+    signing = text.index('codesign --force --sign "$identity"')
+    assert signing < text.index("codesign --verify")
+    assert "--options" not in text

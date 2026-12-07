@@ -32,8 +32,8 @@ def test_replays_with_timing_and_request_id():
         clock=clock,
         on_interim=lambda rid, text: seen.append((rid, text, clock.monotonic())),
     )
-    stt.send(b"ab")
-    assert stt.finish() == "open notes"
+    stt.send("r1", b"ab")
+    assert stt.finish("r1").text == "open notes"
     assert seen == [("r1", "open", pytest.approx(0.2))]
     assert clock.monotonic() == pytest.approx(0.9)
     assert stt.chunks == (b"ab",)
@@ -41,19 +41,19 @@ def test_replays_with_timing_and_request_id():
 
 def test_times_are_counted_from_finish():
     clock = FakeClock(100.0)
-    started(clock=clock).finish()
+    started(clock=clock).finish("r1")
     assert clock.monotonic() == pytest.approx(100.9)
 
 
 def test_first_final_wins():
     events = (SpeechEvent(0, "final", "one"), SpeechEvent(1, "final", "two"))
-    assert started(events).finish() == "one"
+    assert started(events).finish("r1").text == "one"
 
 
 @pytest.mark.parametrize("events", [(), EVENTS[:1]])
 def test_no_final_times_out(events):
     with pytest.raises(SpeechTimeout):
-        started(events).finish()
+        started(events).finish("r1")
 
 
 @pytest.mark.parametrize("abort_first", [False, True])
@@ -63,25 +63,35 @@ def test_use_without_active_request_fails(abort_first):
         stt.start("r1")
         stt.abort()
     with pytest.raises(SpeechError):
-        stt.finish()
+        stt.finish("r1")
     with pytest.raises(SpeechError):
-        stt.send(b"a")
+        stt.send("r1", b"a")
 
 
 def test_request_ends_after_finish():
     stt = started()
-    stt.finish()
+    stt.finish("r1")
     with pytest.raises(SpeechError):
-        stt.finish()
+        stt.finish("r1")
+
+
+def test_another_recordings_id_is_refused_and_leaves_this_one_alone():
+    stt = started()
+    with pytest.raises(SpeechError):
+        stt.send("r0", b"old")
+    with pytest.raises(SpeechError):
+        stt.finish("r0")
+    assert stt.chunks == ()
+    assert stt.finish("r1").text == "open notes"
 
 
 def test_new_start_resets_audio():
     stt = started()
-    stt.send(b"old")
+    stt.send("r1", b"old")
     stt.abort()
     stt.start("r2")
     assert stt.chunks == ()
-    assert stt.finish() == "open notes"
+    assert stt.finish("r2").text == "open notes"
 
 
 @pytest.mark.parametrize("action", ["abort", "restart"])
@@ -102,14 +112,14 @@ def test_cancel_during_replay_returns_no_transcript(action):
     )
     stt = started(events, on_interim)
     with pytest.raises(SpeechError):
-        stt.finish()
+        stt.finish("r1")
     assert seen == ["a"]
 
 
 def test_sent_audio_is_copied():
     stt = started()
     chunk = bytearray(b"ab")
-    stt.send(chunk)
+    stt.send("r1", chunk)
     chunk[0] = 0
     assert stt.chunks == (b"ab",)
 
@@ -117,7 +127,7 @@ def test_sent_audio_is_copied():
 @pytest.mark.parametrize("chunk", ["text", 5, None])
 def test_send_rejects_things_that_are_not_audio(chunk):
     with pytest.raises(TypeError):
-        started().send(chunk)
+        started().send("r1", chunk)
 
 
 def test_load_events(tmp_path):
@@ -163,7 +173,7 @@ def test_load_events_accepts_windows_line_ends_bom_and_equal_times(tmp_path):
 def test_any_spoken_text_survives_replay(tmp_path, text, escaped):
     line = json.dumps({"t": 0, "type": "final", "text": text}, ensure_ascii=escaped)
     events = load_events(replay_file(tmp_path, line.encode("utf-8")))
-    assert started(events).finish() == text
+    assert started(events).finish("r1").text == text
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,448 @@
+"""One command after release: route the transcript, run it, word the outcome.
+
+Runs on the action thread and holds no locks.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from typing import Literal
+
+from sayso.actions.agent_actions import AgentActions
+from sayso.actions.backend_base import ActionBackend, BackendError
+from sayso.actions.describe import describe, phrase
+from sayso.actions.executor import CancelToken, Executor
+from sayso.brain.agent import Agent
+from sayso.brain.apps import merge_apps
+from sayso.brain.clarify import (
+    CANCEL,
+    PendingQuestion,
+    Questions,
+    parse_answer,
+    question_text,
+)
+from sayso.brain.apps import normalize_name
+from sayso.brain.hints import may_read_front, screen_hints, speech_notes
+from sayso.brain.lessons import Corrections, corrected, derive, parse_correction
+from sayso.brain.memory import Memory
+from sayso.brain.router import RouteContext, route
+from sayso.brain.tools import TOOLS
+from sayso.models import Action, ActionName, AppInfo, Choice, RouteResult
+from sayso.storage.config import Config
+from sayso.storage.eventlog import EventLog
+from sayso.storage.history import HistoryStore, Tokens, UsageMeter
+from sayso.storage.lessons import Lesson, LessonStore
+from sayso.voice.heard import Heard
+
+NOT_SUPPORTED = "Not supported yet. Only the fixed commands work so far."
+NOTICE_ACTION_ERROR = "Something went wrong while doing that."
+NOTHING_RAN = "Stopped. Nothing had run yet."
+NOTHING_DONE = "OK, nothing done."
+GONE = "That is no longer there, so nothing was done."
+WORDS_NOT_SAVED = "(words not saved)"
+TOOL_NAMES = frozenset(tool["function"]["name"] for tool in TOOLS)
+# What a command re-run after a correction may do.
+OPENING = frozenset({
+    ActionName.OPEN_APP, ActionName.SWITCH_APP, ActionName.OPEN_SITE, ActionName.OPEN_FOLDER,
+})  # fmt: skip
+# Only these may come from another hearing of the words: never quit, type or search.
+EASY_TO_UNDO = frozenset({
+    ActionName.OPEN_APP, ActionName.SWITCH_APP, ActionName.OPEN_SITE, ActionName.OPEN_FOLDER,
+    ActionName.NEXT_TAB, ActionName.PREVIOUS_TAB, ActionName.LAST_TAB, ActionName.SELECT_TAB,
+    ActionName.NEW_TAB, ActionName.SCROLL,
+})  # fmt: skip
+
+
+@dataclass(frozen=True)
+class CommandTrace:
+    """What was done, for the owner's test records. Step names only, never their arguments."""
+
+    route: str = ""
+    did: tuple[str, ...] = ()
+    result: str = ""  # ok, failed, asked, refused
+    asked: str = ""
+    front_app: str = ""
+
+    def fields(self) -> dict[str, object]:
+        return {
+            "front_app": self.front_app, "route": self.route, "did": list(self.did),
+            "result": self.result, "asked": self.asked,
+        }
+
+
+@dataclass(frozen=True)
+class CommandOutcome:
+    kind: Literal["result", "notice"]
+    text: str
+    trace: CommandTrace = field(default=CommandTrace(), compare=False)
+
+
+def context_from(
+    config: Config, installed: Callable[[], tuple[AppInfo, ...]], backend: ActionBackend
+) -> Callable[[], RouteContext]:
+    """Reads what the router needs at the moment a command is routed."""
+
+    def read() -> RouteContext:
+        return RouteContext(
+            merge_apps(installed(), backend.running_apps()),
+            config.aliases,
+            config.sites,
+            front_app=backend.front_app(),
+            default_browser=backend.default_browser(),
+            folders=config.folders,
+        )
+
+    return read
+
+
+def decide(speech: Heard, context: RouteContext) -> tuple[RouteResult, str]:
+    """What the words ask for, and the status code to log.
+
+    When they mean nothing, another hearing of them is used if exactly one reading
+    is a fixed command that is easy to undo.
+    """
+    routed = route(speech.text, context, marked=speech.marked, fuzzy=False)
+    if routed.status != "no_match":
+        return routed, routed.status
+    # Another hearing that matches exactly beats a guess at a near name.
+    readings = [route(other, context, fuzzy=False) for other in speech.alternatives]
+    easy = {
+        tuple((action.name, tuple(sorted(action.args.items()))) for action in result.actions): result
+        for result in readings
+        if result.status == "matched" and all(a.name in EASY_TO_UNDO for a in result.actions)
+    }
+    if len(easy) != 1:
+        near = route(speech.text, context, marked=speech.marked)
+        return near, f"matched_{near.via}" if near.via else near.status
+    (found,) = easy.values()
+    return replace(found, note=f'heard "{speech.text}"'), "matched_alternative"
+
+
+def _with_note(text: str, note: str) -> str:
+    if not note:
+        return text
+    return f"{text[:-1]} ({note})." if text.endswith(".") else f"{text} ({note})"
+
+
+@dataclass(frozen=True)
+class CommandRunner:
+    context: Callable[[], RouteContext]
+    executor: Executor
+    log: EventLog
+    agent: Agent | None = None
+    memory: Memory | None = None
+    history: HistoryStore | None = None
+    meter: UsageMeter | None = None
+    questions: Questions | None = None
+    lessons: LessonStore | None = None
+    corrections: Corrections | None = None
+
+    def run(
+        self,
+        request_id: str,
+        speech: str | Heard,
+        token: CancelToken,
+        *,
+        starting: Callable[[str], bool],
+        since_release_ms: Callable[[], int],
+        thinking: Callable[[], bool] = lambda: True,
+    ) -> CommandOutcome | None:
+        """`starting` and `thinking` return False if the command has been replaced."""
+        speech = Heard(speech) if isinstance(speech, str) else speech
+        secure = self.history is not None and self.executor.backend.secure_input()
+        before = Tokens() if self.meter is None else self.meter.all_time()
+        outcome = self._run(
+            request_id, speech, token,
+            starting=starting, since_release_ms=since_release_ms, thinking=thinking,
+        )
+        spent = Tokens() if self.meter is None else self.meter.all_time() - before
+        self._add_to_history(speech.text, outcome, spent.total, secure=secure)
+        if outcome is None or not spent.total:
+            return outcome
+        return replace(outcome, text=f"{outcome.text} ({spent.total:,} tokens)")
+
+    def _add_to_history(
+        self, heard: str, outcome: CommandOutcome | None, tokens: int, *, secure: bool
+    ) -> None:
+        if self.history is None:
+            return
+        trace = CommandTrace(result="stopped") if outcome is None else outcome.trace
+        # Words that may be a secret: said during password entry, or meant to be
+        # typed somewhere SaySo then would not or could not type them.
+        typing = "type_text" in trace.did or heard.lstrip().casefold().startswith("type")
+        if secure or (typing and trace.result != "ok"):
+            heard = WORDS_NOT_SAVED
+        self.history.add(heard, result=trace.result, steps=trace.did, tokens=tokens)
+
+    def _run(
+        self,
+        request_id: str,
+        speech: Heard,
+        token: CancelToken,
+        *,
+        starting: Callable[[str], bool],
+        since_release_ms: Callable[[], int],
+        thinking: Callable[[], bool],
+    ) -> CommandOutcome | None:
+        heard = speech.text
+        context = self._context()
+        agent_on = self.agent is not None and self.executor.config.agent_enabled
+        pending = None if self.questions is None else self.questions.take()
+        answer = None if pending is None else parse_answer(heard, pending.choices)
+        if pending is not None and answer is not None:
+            return self._answered(
+                request_id, pending, answer, context, token,
+                starting=starting, since_release_ms=since_release_ms, thinking=thinking,
+            )
+        learned = ""
+        if (meant := parse_correction(heard)) is not None:
+            lesson, previous = self._learn(request_id, meant, context)
+            if lesson is not None:
+                learned = f'Learned: "{lesson.heard}" means {lesson.meant}.'
+                context = self._context()
+                again = route(corrected(previous, lesson), context)
+                if again.status == "matched" and all(a.name in OPENING for a in again.actions):
+                    outcome = self._run_actions(
+                        request_id, corrected(previous, lesson), context, token,
+                        self._trace(context, "correction"), again.actions, "",
+                        starting=starting, since_release_ms=since_release_ms,
+                    )
+                    return _also(outcome, learned)
+        elif self.corrections is not None:
+            # Words said during password entry are never kept, even in memory.
+            self.corrections.note("" if self.executor.backend.secure_input() else heard)
+        routed, status = decide(speech, context)
+        self.log.log(request_id, "route", status=status)
+        if status == "matched_lesson":
+            self.log.log(request_id, "lesson_used")
+        trace = self._trace(context, status)
+        if routed.status == "no_match" and agent_on:
+            outcome = self._run_agent(
+                request_id, speech, context, token, trace,
+                starting=starting, since_release_ms=since_release_ms, thinking=thinking,
+            )
+            return _also(outcome, learned)
+        if routed.choices and self.questions is not None:
+            return self._ask(request_id, heard, question_text(routed.choices), routed.choices, trace)
+        if routed.status != "matched":
+            return CommandOutcome(
+                "notice", f'"{heard}": {routed.reason or NOT_SUPPORTED}',
+                replace(trace, result="refused"),
+            )
+        return self._run_actions(
+            request_id, heard, context, token, trace, routed.actions, routed.note,
+            starting=starting, since_release_ms=since_release_ms,
+        )
+
+    def _context(self) -> RouteContext:
+        context = self.context()
+        if self.lessons is None:
+            return context
+        taught = {normalize_name(item.heard): item for item in self.lessons.all()}
+        return replace(context, lessons=taught)
+
+    def _learn(
+        self, request_id: str, meant: str, context: RouteContext
+    ) -> tuple[Lesson | None, str]:
+        """The lesson just saved, if any, and the earlier words it came from."""
+        previous = None if self.corrections is None else self.corrections.previous()
+        if previous is None or self.lessons is None or not self.executor.config.learn_corrections:
+            return None, ""
+        lesson = derive(previous, meant, context, self.lessons.today())
+        if lesson is None or not self.lessons.add(lesson):
+            return None, ""
+        self.log.log(request_id, "lesson_added")
+        return lesson, previous
+
+    @staticmethod
+    def _trace(context: RouteContext, status: str) -> CommandTrace:
+        front = context.front_app.bundle_id if context.front_app else ""
+        return CommandTrace(route=status, front_app=front)
+
+    def _ask(
+        self,
+        request_id: str,
+        heard: str,
+        text: str,
+        choices: tuple[Choice, ...],
+        trace: CommandTrace,
+    ) -> CommandOutcome:
+        assert self.questions is not None
+        self.questions.ask(heard, choices)
+        self.log.log(request_id, "question_asked")
+        return CommandOutcome("notice", text, replace(trace, result="asked", asked=text))
+
+    def _answered(
+        self,
+        request_id: str,
+        pending: PendingQuestion,
+        answer: int | Literal["cancel"],
+        context: RouteContext,
+        token: CancelToken,
+        *,
+        starting: Callable[[str], bool],
+        since_release_ms: Callable[[], int],
+        thinking: Callable[[], bool],
+    ) -> CommandOutcome | None:
+        trace = self._trace(context, "answer")
+        status = "cancelled" if answer == CANCEL else "picked"
+        self.log.log(request_id, "question_answered", status=status)
+        if answer == CANCEL:
+            return CommandOutcome("result", NOTHING_DONE, replace(trace, result="ok"))
+        choice = pending.choices[answer]
+        if choice.action is None:  # the assistant's own question: only the pick goes back
+            said = Heard(f'{pending.heard}\nThe owner picked: "{choice.label}"')
+            return self._run_agent(
+                request_id, said, context, token, trace,
+                starting=starting, since_release_ms=since_release_ms, thinking=thinking,
+            )
+        if not _still_there(choice.action, context):
+            return CommandOutcome("notice", GONE, replace(trace, result="failed"))
+        return self._run_actions(
+            request_id, pending.heard, context, token, trace, (choice.action,), "",
+            starting=starting, since_release_ms=since_release_ms,
+        )
+
+    def _run_actions(
+        self,
+        request_id: str,
+        heard: str,
+        context: RouteContext,
+        token: CancelToken,
+        trace: CommandTrace,
+        actions: tuple[Action, ...],
+        note: str,
+        *,
+        starting: Callable[[str], bool],
+        since_release_ms: Callable[[], int],
+    ) -> CommandOutcome | None:
+        outcome = None
+        did: list[str] = []
+        names: list[str] = []
+        for action in actions:
+            if not starting(phrase(action)):
+                return None
+            self.log.log(
+                request_id, "action_start", action=action.name, duration_ms=since_release_ms()
+            )
+            result = self.executor.run(action, token)
+            did.append(phrase(action))
+            names.append(str(action.name))
+            self.log.log(request_id, "action_result", action=action.name, status=result.status)
+            kind: Literal["result", "notice"] = (
+                "result" if result.status in ("verified", "sent_unconfirmed") else "notice"
+            )
+            text = describe(action, result)
+            if kind == "result":
+                text = _with_note(text, note)
+            outcome = CommandOutcome(kind, text)
+            if kind == "notice":
+                break
+        # Only what worked: words refused at a password box must never reach the model.
+        if outcome is not None and outcome.kind == "result":
+            self._remember(heard, context, did, ok=True)
+        if outcome is None:
+            return None
+        done = "ok" if outcome.kind == "result" else "failed"
+        return replace(outcome, trace=replace(trace, did=tuple(names), result=done))
+
+    def _front_hints(self, front: AppInfo | None) -> str:
+        config = self.executor.config
+        if front is None or not may_read_front(front, config):
+            return ""  # nothing is even read
+        try:
+            details = self.executor.backend.front_details(front)
+        except BackendError:
+            return ""  # only a hint: the command goes on without it
+        return screen_hints(front, details, config)
+
+    def _remember(
+        self, heard: str, context: RouteContext, did: list[str], *, ok: bool, asked: str = ""
+    ) -> None:
+        if self.memory is not None:
+            app = context.front_app.name if context.front_app else "unknown"
+            self.memory.add(heard, app, tuple(did), ok, asked)
+
+    def _run_agent(
+        self,
+        request_id: str,
+        speech: Heard,
+        context: RouteContext,
+        token: CancelToken,
+        trace: CommandTrace,
+        *,
+        starting: Callable[[str], bool],
+        since_release_ms: Callable[[], int],
+        thinking: Callable[[], bool],
+    ) -> CommandOutcome | None:
+        assert self.agent is not None
+        heard = speech.text
+        taught = tuple(context.lessons.values())
+        actions = AgentActions(
+            self.executor.backend, self.executor, context.apps, dict(context.aliases), taught
+        )
+
+        did: list[str] = []
+        names: list[str] = []
+
+        def begin_step(tool: str, step: str) -> bool:
+            did.append(step)
+            # The tool name comes from the model, so only known names are logged.
+            known = tool if tool in TOOL_NAMES else "unknown"
+            names.append(known)
+            self.log.log(request_id, "action_start", action=known, duration_ms=since_release_ms())
+            return starting(step)
+
+        outcome = self.agent.run(
+            heard,
+            actions,
+            token,
+            thinking=thinking,
+            starting=begin_step,
+            earlier="" if self.memory is None else self.memory.summary(),
+            folders=tuple(folder.name for folder in self.executor.config.folders),
+            notes=speech_notes(speech, taught),
+            hints=self._front_hints(context.front_app),
+        )
+        if outcome is None:
+            return None
+        self.log.log(
+            request_id,
+            "agent_done",
+            status="ok" if outcome.ok else "failed",
+            duration_ms=since_release_ms(),
+        )
+        asking = outcome.message.endswith("?") or bool(outcome.choices)
+        asked = outcome.message if not outcome.ok and asking else ""
+        self._remember(heard, context, did, ok=outcome.ok, asked=asked)
+        result = "ok" if outcome.ok else "asked" if asked else "failed"
+        trace = replace(trace, did=tuple(names), result=result, asked=asked)
+        if outcome.ok:
+            return CommandOutcome("result", outcome.message, trace)
+        if outcome.choices and self.questions is not None:
+            choices = tuple(Choice(label) for label in outcome.choices)
+            text = question_text(choices, outcome.message)
+            return self._ask(request_id, heard, text, choices, trace)
+        return CommandOutcome("notice", f'"{heard}": {outcome.message}', trace)
+
+
+def _also(outcome: CommandOutcome | None, learned: str) -> CommandOutcome | None:
+    if outcome is None or not learned:
+        return outcome
+    return replace(outcome, text=f"{outcome.text} {learned}")
+
+
+def _still_there(action: Action, context: RouteContext) -> bool:
+    """A choice was built a moment ago: its target must still be known."""
+    args = action.args
+    if "bundle_id" in args:
+        return any(app.bundle_id == args["bundle_id"] for app in context.apps)
+    if "url" in args:
+        return any(site.url == args["url"] for site in context.sites)
+    return any(folder.path == args.get("path") for folder in context.folders)
+
+
+def stopped_message(token: CancelToken, step: str) -> str:
+    """What to say after cancelling: what had already been sent, if anything."""
+    if step and token.acted:
+        return f"Stopped. Already sent: {step}."
+    return NOTHING_RAN

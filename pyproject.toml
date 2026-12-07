@@ -4,7 +4,19 @@ version = "0.1.0"
 description = "Voice control for macOS: hold a hotkey, speak, release"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "keyring==25.6.0 ; sys_platform == 'darwin'",
+    "numpy==2.5.5",
+    "onnxruntime==1.32.0 ; sys_platform == 'darwin'",
+    "pyobjc-core==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-applicationservices==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-avfoundation==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-cocoa==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-quartz==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-speech==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-webkit==13.1 ; sys_platform == 'darwin'",
+    "rumps==0.4.0 ; sys_platform == 'darwin'",
+]
 
 [build-system]
 requires = ["uv_build>=0.11.22,<0.12.0"]
@@ -14,9 +26,18 @@ build-backend = "uv_build"
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-W error"
+markers = ["mac: touches real macOS frameworks; run with SAYSO_MAC_TESTS=1"]
 
 [dependency-groups]
 dev = [
+    "pyinstaller==6.22.3",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
 ]
+
+[tool.mypy]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["objc", "AppKit", "Foundation", "Quartz", "AVFoundation", "Speech", "rumps", "PyObjCTools", "PyObjCTools.*"]
+ignore_missing_imports = true

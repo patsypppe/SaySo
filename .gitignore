@@ -12,3 +12,6 @@ __pycache__/
 .coverage
 .DS_Store
 .superpowers/
+src/sayso/voice/models/*.onnx
+# Real cases hold what the owner said.
+evals/cases.jsonl

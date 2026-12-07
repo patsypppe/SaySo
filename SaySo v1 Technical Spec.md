@@ -99,7 +99,10 @@ These run locally with no AI.
 | close tab | Command+W. On the last tab this closes the window |
 | reopen tab | Command+Shift+T |
 | scroll up, scroll down | Scroll one step, 500 px by default, in the window under the pointer |
-| type `<text>` | Insert the text into the focused field |
+| type `<text>` | Insert the text into the focused field, as heard. Words before "type" (lead-in words, one misheard word, "and then") are allowed; the words after it are never answered or acted on, and never sent unless the owner says "and send it" |
+| send it, undo that, redo, go back, go forward, save | One key press in the app that was just used (the app in front must be the same) |
+| the other one, never mind | Pick the other reading of the last question; do nothing |
+| open `<file>` [in `<app>`] | Open a file found by name inside a saved folder. See section 7 |
 
 **Which browser:** the one named; else the front app if it is Safari or Chrome; else the default browser if it is Safari or Chrome; else do nothing and say why. Check on a real Mac that Safari's Command+number tab shortcuts are enabled.
 
@@ -220,6 +223,17 @@ These never prompt the owner. Each MUST have a test. A model prompt is never a s
 - Type as keystrokes into the field that has the cursor, once (changed on 2026-12-03: web-based apps accept an Accessibility insert and ignore it). Never replace the whole value.
 - Replace line breaks, including Unicode line separators, with spaces. Remove other control characters. Limit to 2,000 characters. Pressing Return is a separate `press_keys` call.
 - Never retry an unconfirmed insert.
+
+**Dictation and sending**
+
+- Code compares what `type_text` is asked to type with the words after "type" (case and punctuation ignored). A mismatch types nothing. Only one `type_text` per command when there is dictation.
+- Return (or Command/Control+Return) after typing is allowed only if the owner's own words outside the dictation ask for it, or an "and send it" clause follows. If a word inside the dictation was heard unclearly, typing proceeds but sending is held.
+
+**Opening files**
+
+- Only files inside a saved folder, checked by real path (no `..`, no links that leave the folder). Never hidden files, never key files (`.env`, `.pem`, `id_rsa`, `credentials`, key stores), never files that would run (scripts, apps, installers) unless opened in an editor the owner named.
+- No Cmd+P or command palette is used to open files; `open_file` goes through NSWorkspace with the named app. Terminals and script runners are refused as the opening app.
+- Window outlines (control labels only, never values) are sent to the model for the front app, except in terminals, secure fields and windows whose title shows a key file.
 
 **Visible work:** after bringing an app forward, and after opening a link, put its window on screen: unhide it, restore it if minimised and raise it above the other windows. The overlay still never takes focus.
 

@@ -7,7 +7,7 @@ from sayso.safety import SECURE_SUBROLE
 
 MAX_MENU_ITEMS = 400
 MAX_MENU_DEPTH = 3
-MAX_SCREEN_ELEMENTS = 150
+MAX_SCREEN_ELEMENTS = 100
 MAX_VISITED = 6000
 MAX_TEXT = 80
 USEFUL_ROLES = frozenset(
@@ -100,3 +100,55 @@ def screen_elements(
                 found.append(ScreenElement(str(role), label, value, handle=element))
         stack.extend(reversed(_children(element, attribute)))
     return found
+
+
+OUTLINE_ROLES = frozenset(
+    {
+        "AXButton", "AXLink", "AXTextField", "AXTextArea", "AXComboBox", "AXCheckBox",
+        "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXTab", "AXRow", "AXCell",
+        "AXDisclosureTriangle",
+    }  # fmt: skip
+)
+_HOLDS_TEXT = frozenset({"AXRow", "AXCell"})
+MAX_OUTLINE = 40
+MAX_OUTLINE_LABEL = 40
+MAX_OUTLINE_VISITED = 1500
+
+
+def _first_text(element: object, attribute: Attribute, depth: int = 2) -> str:
+    for child in _children(element, attribute):
+        if attribute(child, "AXRole") == "AXStaticText":
+            if text := _text(attribute(child, "AXValue")):
+                return text
+        if depth > 1 and (text := _first_text(child, attribute, depth - 1)):
+            return text
+    return ""
+
+
+def outline_elements(
+    window: object,
+    attribute: Attribute,
+    *,
+    deadline: Callable[[], bool],
+    limit: int = MAX_OUTLINE,
+) -> list[ScreenElement]:
+    """The window's controls, with labels only: never a value, a secure field or a terminal."""
+    found: list[ScreenElement] = []
+    stack = list(reversed(_children(window, attribute)))
+    visited = 0
+    while stack and len(found) < limit and visited < MAX_OUTLINE_VISITED and not deadline():
+        element = stack.pop()
+        visited += 1
+        role = attribute(element, "AXRole")
+        if role in OUTLINE_ROLES and attribute(element, "AXSubrole") != SECURE_SUBROLE:
+            label = _text(attribute(element, "AXTitle")) or _text(
+                attribute(element, "AXDescription")
+            )
+            if not label and role in _HOLDS_TEXT:
+                label = _first_text(element, attribute)
+            label = label[:MAX_OUTLINE_LABEL]
+            if label and not label.casefold().startswith("terminal"):
+                found.append(ScreenElement(str(role), label, "", handle=element))
+        stack.extend(reversed(_children(element, attribute)))
+    return found
+

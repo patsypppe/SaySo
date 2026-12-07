@@ -29,6 +29,10 @@ class Turn:
     ok: bool
     at: float
     asked: str = ""  # the question SaySo asked back, if it asked one
+    app_id: str = ""  # the front app's bundle id, so "send it" only goes where text was typed
+    typed: bool = False  # words were typed in that app
+    thing: str = ""  # the file and project in front, as a short phrase
+    subject: str = ""  # the name acted on: a file, app or folder, never typed text
 
 
 class Memory:
@@ -37,16 +41,35 @@ class Memory:
         self._turns: tuple[Turn, ...] = ()
 
     def add(
-        self, said: str, app: str, did: tuple[str, ...], ok: bool, asked: str = ""
+        self,
+        said: str,
+        app: str,
+        did: tuple[str, ...],
+        ok: bool,
+        asked: str = "",
+        *,
+        app_id: str = "",
+        typed: bool = False,
+        thing: str = "",
+        subject: str = "",
     ) -> None:
         now = self._clock.monotonic()
-        turn = Turn(said[:MAX_WORDS_CHARS], app, did, ok, now, asked[:MAX_WORDS_CHARS])
+        turn = Turn(
+            said[:MAX_WORDS_CHARS], app, did, ok, now, asked[:MAX_WORDS_CHARS], app_id, typed,
+            thing[:MAX_WORDS_CHARS], subject[:MAX_WORDS_CHARS],
+        )
         self._turns = (*self._recent(), turn)[-KEEP:]
+
+    def last(self) -> Turn | None:
+        """The latest command, if it was recent."""
+        recent = self._recent()
+        return recent[-1] if recent else None
 
     def summary(self) -> str:
         """Text to add to the model's instructions; empty when there is nothing recent."""
         lines = [
-            f"- in {turn.app}: {json.dumps(turn.said)} -> {', '.join(turn.did) or 'nothing'}"
+            f"- in {turn.thing or turn.app}: {json.dumps(turn.said)} -> "
+            f"{', '.join(turn.did) or 'nothing'}"
             f" ({'done' if turn.ok else 'failed'})"
             + (f"; SaySo asked: {json.dumps(turn.asked)}" if turn.asked else "")
             for turn in self._recent()

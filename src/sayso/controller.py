@@ -54,6 +54,7 @@ from sayso.voice.endpoint import Wait
 from sayso.voice.heard import Heard
 from sayso.voice.hotkey import HotkeySignal
 from sayso.voice.pause_watch import PauseWatcher
+from sayso.voice.speak import MAX_SPEAK_S, QUIET_GAP_S, NoSpeaker, Speaker, spoken_text
 from sayso.voice.stt_base import SpeechError, SpeechProvider, SpeechTimeout
 from sayso.voice.turn_base import NoJudge, TurnJudge
 from sayso.voice.turn_words import classify
@@ -98,6 +99,7 @@ class Controller:
         history: HistoryStore | None = None,
         meter: UsageMeter | None = None,
         lessons: LessonStore | None = None,
+        speaker: Speaker | None = None,
     ) -> None:
         self._clock = clock
         self._judge = judge or NoJudge()
@@ -117,6 +119,10 @@ class Controller:
             lessons, Corrections(clock),
         )
         self._actions = actions
+        self._executor = executor
+        self._speaker: Speaker = speaker or NoSpeaker()
+        self._resume_at: float | None = None  # listening waits for the voice until then
+        self._quiet_since: float | None = None
         self._token = CancelToken()
         self._step = ""
         self._stopped_notice: str | None = None
@@ -150,12 +156,15 @@ class Controller:
                     self._release()
             else:  # another key during a press, sleep, screen lock or quit
                 self._session_on = False
+                self._stop_speaking()
                 if self._state is not State.IDLE:
                     self._cancel("cancel_signal")
 
     def tick(self) -> None:
         """Call about every 50 ms from a worker thread: tail, recording limit, speech timeout."""
         with self._lock:
+            if self._resume_at is not None:
+                self._maybe_resume()
             request_id = self._request_id
             if request_id is None:
                 return
@@ -233,6 +242,9 @@ class Controller:
 
     def _tap(self) -> None:
         """Toggle mode: start listening, or stop whatever is going on."""
+        if self._resume_at is not None:  # a tap cuts the voice short and listens
+            self._listen()
+            return
         if not self._session_on and self._state is State.IDLE:
             self._session_on = True
             self._banner = ""
@@ -252,7 +264,29 @@ class Controller:
             self._cancel("new_press")
         self._listen()
 
+    def _stop_speaking(self) -> None:
+        if self._resume_at is not None or self._speaker.speaking():
+            self._speaker.stop()
+        self._resume_at = self._quiet_since = None
+
+    def _maybe_resume(self) -> None:
+        """After a spoken result: listen again once the voice has ended (or time is up)."""
+        now = self._clock.monotonic()
+        assert self._resume_at is not None
+        if not self._session_on or self._state is not State.IDLE:
+            self._resume_at = self._quiet_since = None
+            return
+        late = now >= self._resume_at
+        if self._speaker.speaking() and not late:
+            self._quiet_since = None
+            return
+        if self._quiet_since is None:
+            self._quiet_since = now
+        if late or now - self._quiet_since >= QUIET_GAP_S:
+            self._listen()
+
     def _listen(self) -> None:
+        self._stop_speaking()  # the microphone is never open while SaySo is talking
         request_id = self._new_id()
         self._request_id = request_id
         self._state = State.LISTENING
@@ -356,7 +390,9 @@ class Controller:
             "status": outcome.status,
             "duration_ms": self._elapsed_ms(self._released_at),
         }
+        fields["lang"] = self._config.language.casefold()
         if outcome.status == "heard":
+            fields["tuned"] = outcome.heard.tuned
             fields["alternatives"] = len(outcome.heard.alternatives)
             if outcome.heard.confidence is not None:
                 fields["confidence"] = round(outcome.heard.confidence, 2)
@@ -391,7 +427,12 @@ class Controller:
         except Exception:  # noqa: BLE001 - a thread boundary: never leave the controller stuck
             self._log.log(request_id, "failed", reason="action_error")
             outcome = CommandOutcome("notice", NOTICE_ACTION_ERROR)
-        self._finish_command(request_id, outcome)
+        self._finish_command(request_id, outcome, self._words_to_say(outcome))
+
+    def _words_to_say(self, outcome: CommandOutcome | None) -> str | None:
+        if not self._config.speak_results:
+            return None
+        return spoken_text(outcome, secure=self._executor.backend.secure_input())
 
     def _thinking(self, request_id: str) -> bool:
         with self._lock:
@@ -410,7 +451,9 @@ class Controller:
             self._ui.show(UiUpdate(request_id, State.EXECUTING, "state", step))
             return True
 
-    def _finish_command(self, request_id: str, outcome: CommandOutcome | None) -> None:
+    def _finish_command(
+        self, request_id: str, outcome: CommandOutcome | None, spoken: str | None = None
+    ) -> None:
         with self._lock:
             if request_id != self._request_id or self._state in CAPTURING:
                 self._log.log(request_id, "late_result")
@@ -421,6 +464,13 @@ class Controller:
                 self._ui.show(UiUpdate(request_id, State.IDLE, outcome.kind, outcome.text))
             if self._session_on:
                 self._banner = "" if outcome is None else outcome.text
+            if spoken:
+                self._speaker.say(spoken)
+                if self._session_on:
+                    self._resume_at = self._clock.monotonic() + MAX_SPEAK_S
+                    self._quiet_since = None
+                    return
+            if self._session_on:
                 self._listen()
 
     def _on_audio(self, request_id: str, chunk: AudioChunk) -> None:

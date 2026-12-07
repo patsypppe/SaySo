@@ -32,6 +32,28 @@ If SaySo mishears a name, say "no, I meant Claude". It remembers what you meant;
 under Settings, Websites & names. When two readings are close it shows numbered choices; say
 "two", the name, or "never mind".
 
+## Typing, files and "it"
+
+- **Typing is dictation.** Everything after "type" goes into the box as you said it, even when
+  it sounds like a question ("type give me the answer for leetcode 145"). SaySo does not send
+  it unless you say "and send it". To have it write something for you, say "compose" or
+  "draft". If a word you typed was heard unclearly, SaySo types it but does not send; say
+  "send it" once you have checked.
+- **Open a file by name.** After you add a folder under Settings, Folders: "open keys dot py",
+  "open router py in VS Code". SaySo looks only inside your saved folders, asks when two files
+  match, and will not open key files (`.env`, keys, certificates) or files that would run.
+- **Follow-ups.** "send it", "undo that", "go back", "save" act on the app in front. "The other
+  one" picks the other reading after a choice. "Never mind" does nothing.
+- **Mail (Gmail).** "Email to sam at example dot com subject lunch body see you at one" opens a
+  filled-in Gmail draft in one step. It is never sent. In an open draft, "subject is …", "body
+  …", "cc …" and "bcc …" fill that field with no assistant, and "send it" uses the mail app's own
+  send key (Command+Return in Gmail and Outlook, Command+Shift+D in Mail).
+- **Spoken results (off by default).** Settings, Appearance, "Say results aloud": SaySo says a
+  short sentence when it is done ("Opened Notes."). It never reads out your words or anything
+  from the screen. In tap mode it listens again after the voice ends; a tap cuts it short.
+- **Tokens.** The count for today sits next to the menu bar icon and updates after every
+  answer. Settings, Appearance can show it in a small corner panel too, or hide it.
+
 ## Settings
 
 Opening SaySo shows Settings; so does opening it again while it runs, or clicking its icon in

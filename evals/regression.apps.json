@@ -1,0 +1,26 @@
+[
+ {
+  "name": "Visual Studio Code",
+  "bundle_id": "com.microsoft.VSCode"
+ },
+ {
+  "name": "Claude",
+  "bundle_id": "com.anthropic.claudefordesktop"
+ },
+ {
+  "name": "Google Chrome",
+  "bundle_id": "com.google.Chrome"
+ },
+ {
+  "name": "Notes",
+  "bundle_id": "com.apple.Notes"
+ },
+ {
+  "name": "Finder",
+  "bundle_id": "com.apple.finder"
+ },
+ {
+  "name": "Terminal",
+  "bundle_id": "com.apple.Terminal"
+ }
+]

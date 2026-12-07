@@ -350,3 +350,24 @@ def test_site_ids_that_differ_only_by_spaces_are_duplicates(tmp_path):
     sites = [{"id": "x", **entry}, {"id": "x ", **entry}]
     result = load_config(write(tmp_path, json.dumps({"sites": sites})))
     assert result.config == Config() and result.warning
+
+
+def test_token_display_values(tmp_path) -> None:
+    assert Config().token_display == "menu_bar"
+    path = tmp_path / "config.json"
+    for value in ("off", "menu_bar", "menu_bar_and_panel"):
+        path.write_text(json.dumps({"token_display": value}), encoding="utf-8")
+        assert load_config(path).config.token_display == value
+    path.write_text(json.dumps({"token_display": "huge"}), encoding="utf-8")
+    assert "token_display" in (load_config(path).warning or "")
+
+
+def test_speak_results_is_off_by_default_and_validated(tmp_path) -> None:
+    assert Config().speak_results is False
+    from sayso.storage.config import load_config
+
+    path = tmp_path / "config.json"
+    path.write_text('{"speak_results": true}', encoding="utf-8")
+    assert load_config(path).config.speak_results is True
+    path.write_text('{"speak_results": "yes"}', encoding="utf-8")
+    assert load_config(path).config.speak_results is False  # a bad value falls back, with a warning

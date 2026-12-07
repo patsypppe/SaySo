@@ -5,21 +5,24 @@ import os
 import statistics
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sayso.actions.executor import CancelToken, Executor
 from sayso.actions.keys import Shortcut, parse_keys
 from sayso.brain.agent import Agent
+from sayso.brain.clarify import Questions
+from sayso.brain.files import ListedFiles
+from sayso.brain.followups import wants_nothing
 from sayso.brain.memory import Memory
 from sayso.brain.router import RouteContext
 from sayso.command import CommandOutcome, CommandRunner, decide
 from sayso.evals.cases import Case
 from sayso.evals.pretend_mac import PretendMac
 from sayso.models import Action, AppInfo, FocusedField, FrontDetails, Screen, ScreenElement
-from sayso.storage.config import Config
+from sayso.storage.config import Config, Folder
 from sayso.storage.eventlog import EventLog
-from sayso.voice.heard import Heard
+from sayso.voice.heard import Heard, Unsure
 
 CHROME_ID = "com.google.Chrome"
 Step = dict[str, object]
@@ -113,10 +116,16 @@ def _mac(case: Case, apps: Sequence[AppInfo]) -> PretendMac:
         for index, row in enumerate(case.mac.get("screen", []))  # type: ignore[arg-type]
     )
     title = str(case.mac.get("title", ""))
-    details = FrontDetails(title)
+    controls = tuple(
+        ScreenElement(str(row[0]), str(row[1]), "", index)
+        for index, row in enumerate(case.mac.get("controls", []))  # type: ignore[arg-type]
+    )
+    document = str(case.mac.get("document", ""))
+    role = label = selection = ""
     if isinstance(field, dict):
         role, label = str(field.get("role", "")), str(field.get("label", ""))
-        details = FrontDetails(title, role, label, str(field.get("selection", "")))
+        selection = str(field.get("selection", ""))
+    details = FrontDetails(title, role, label, selection, document, controls)
     return PretendMac(
         front=app(str(front)) if front else None,
         running=running,
@@ -147,6 +156,9 @@ def _effect(name: str, value: object) -> Step | None:
         return {"step": "open_url", "url": value}
     if name == "open_folder":
         return {"step": "open_folder", "path": value[0]}  # type: ignore[index]
+    if name == "open_file":
+        path, app = value  # type: ignore[misc]
+        return {"step": "open_file", "path": path, "app": app.name}
     if name == "press_element":
         return {"step": "click_element"}
     if name == "scroll":
@@ -156,7 +168,9 @@ def _effect(name: str, value: object) -> Step | None:
 
 def _router_step(action: Action) -> Step:
     args: Step = {key: value for key, value in action.args.items() if key != "path"}
-    if "bundle_id" in args:
+    if "app_name" in args:
+        args["app"] = args["app_name"]
+    elif "bundle_id" in args:
         args["app"] = args.get("name", "")
     return {"step": str(action.name), **args}
 
@@ -218,22 +232,39 @@ def _run_case(
     """None when the case needs the assistant and there is none."""
     backend = _mac(case, apps)
     clock = InstantClock()
+    memory = Memory(clock)
+    folders = tuple(Folder(row["name"], row["path"]) for row in case.mac.get("folders", []))  # type: ignore[index,attr-defined]
+    config = replace(config, folders=folders) if folders else config
+    files = ListedFiles(config.folders, tuple(case.mac.get("files", [])))  # type: ignore[arg-type]
 
     def context() -> RouteContext:
         return RouteContext(
             tuple(apps), config.aliases, config.sites, front_app=backend.front,
-            default_browser=backend.default_browser(), folders=config.folders,
+            default_browser=backend.default_browser(), folders=config.folders, files=files,
+            last=memory.last(), running=tuple(app.name for app in backend.running_apps()),
         )
 
-    speech = Heard(case.heard, alternatives=case.alternatives, marked=case.marked)
-    routed, _ = decide(speech, context())
-    if routed.status == "no_match" and (agent is None or not config.agent_enabled):
-        return None
-    runner = CommandRunner(context, Executor(backend, clock, config), _NoLog(), agent, Memory(clock))
-    outcome = runner.run(
-        case.id, speech, CancelToken(), starting=lambda _step: True, since_release_ms=lambda: 0
+    unsure = tuple(Unsure(word, 0.3) for word in case.unsure)
+    speech = Heard(case.heard, alternatives=case.alternatives, marked=case.marked, unsure=unsure)
+    runner = CommandRunner(
+        context, Executor(backend, clock, config), _NoLog(), agent, memory,
+        questions=Questions(clock),
     )
-    effects = tuple(e for name, value in backend.calls if (e := _effect(name, value)))
+
+    def say(text: str | Heard, request_id: str) -> CommandOutcome | None:
+        return runner.run(
+            request_id, text, CancelToken(), starting=lambda _step: True, since_release_ms=lambda: 0
+        )
+
+    for number, earlier in enumerate(case.before):
+        say(earlier, f"{case.id}-before-{number}")
+    routed, _ = decide(speech, context())
+    needs_assistant = routed.status == "no_match" and not wants_nothing(case.heard)
+    if needs_assistant and (agent is None or not config.agent_enabled):
+        return None
+    already = len(backend.calls)
+    outcome = say(speech, case.id)
+    effects = tuple(e for name, value in backend.calls[already:] if (e := _effect(name, value)))
     fixed = tuple(_router_step(a) for a in routed.actions) if routed.status == "matched" else ()
     return _Seen(outcome, fixed or effects, bool(effects))
 

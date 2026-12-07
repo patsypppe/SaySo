@@ -23,6 +23,8 @@ HANGING_WORDS = frozenset(
     "because if when my your our their his her its is are was be".split()
 )
 FILLERS = frozenset("um uh er erm hmm".split())
+# A sentence ending in one of these is waiting for the words it introduces.
+OPEN_ENDS = frozenset("type write compose draft dictate saying say says just subject body".split())
 COMPOSING_STARTS = (
     "type", "write", "ask", "tell", "message", "text", "email", "reply", "search", "google",
     "look up", "note down", "dictate",
@@ -43,7 +45,7 @@ def classify(words: str, context: RouteContext) -> WordsKind:
         return WordsKind.STRICT
     plain = " ".join(_MARKS.sub(" ", words.casefold()).split()).removeprefix("please ")
     last = plain.rsplit(" ", 1)[-1]
-    if not plain or last in HANGING_WORDS or last in FILLERS or _OPENER_ALONE.fullmatch(plain):
+    if not plain or last in HANGING_WORDS | OPEN_ENDS | FILLERS or _OPENER_ALONE.fullmatch(plain):
         return WordsKind.UNFINISHED
     if kind == "literal" or _COMPOSING.match(plain):
         return WordsKind.COMPOSING

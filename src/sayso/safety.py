@@ -4,6 +4,7 @@ Each *_block_reason returns None when allowed, else a short sentence for the
 owner. The sentences never contain the owner's words or anything on screen.
 """
 
+import fnmatch
 import unicodedata
 from urllib.parse import urlsplit
 
@@ -169,3 +170,46 @@ def sanitize_text(text: str) -> str:
         c for c in text if c in JOINERS or unicodedata.category(c) not in REMOVED_CATEGORIES
     )
     return "".join(kept)[:MAX_TYPED_CHARS]
+
+
+# Files that hold keys or passwords: never opened by voice, even in an editor, so a model
+# steered by a web page could not open one and read it back.
+KEY_FILE_PATTERNS = (
+    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", "*.kdbx",
+    "*.keychain*", ".netrc", ".npmrc", ".pypirc", "credentials*", "secrets.*",
+)  # fmt: skip
+# Apps that run what they are given. A file is never opened in one of these.
+RUNNER_IDS = TERMINAL_IDS | {
+    "com.apple.ScriptEditor2",
+    "com.apple.Automator",
+    "com.apple.shortcuts",
+    "com.apple.PythonLauncher",
+    "org.python.PythonLauncher",
+    "com.apple.JarLauncher",
+    "com.apple.installer",
+    "com.apple.systempreferences",
+}
+RUNNABLE_EXTENSIONS = frozenset(
+    ".app .command .tool .terminal .sh .bash .zsh .csh .ksh .fish .py .pyw .rb .pl .php .jar "
+    ".scpt .scptd .applescript .workflow .action .pkg .mpkg .dmg .prefpane .saver .plugin "
+    ".bundle .shortcut .webloc .inetloc .fileloc .url .xpc .osax .dylib .so .exe .bat .ps1".split()
+)
+WOULD_RUN = 'That file would run. Say which app, such as "in VS Code".'
+
+
+def key_file_reason(name: str) -> str | None:
+    lowered = name.casefold()
+    if any(fnmatch.fnmatchcase(lowered, pattern) for pattern in KEY_FILE_PATTERNS):
+        return "SaySo does not open files that hold keys or passwords."
+    return None
+
+
+def would_run_reason(name: str, executable: bool, handler: AppInfo | None) -> str | None:
+    """Used only when no app was named: the usual app for the file must not run it."""
+    suffix = "." + name.rsplit(".", 1)[-1].casefold() if "." in name else ""
+    if executable or suffix in RUNNABLE_EXTENSIONS:
+        return WOULD_RUN
+    if handler is not None and handler.bundle_id in RUNNER_IDS:
+        return WOULD_RUN
+    return None
+

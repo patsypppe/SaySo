@@ -64,3 +64,46 @@ def test_a_question_is_answered_once_and_not_after_a_minute() -> None:
     questions.ask("open cl", CHOICES)
     clock.sleep(QUESTION_TTL_S + 1)
     assert questions.take() is None
+
+
+def test_the_other_one_picks_the_choice_not_taken() -> None:
+    from sayso.brain.clarify import Questions
+    from sayso.models import Choice
+    from tests.fakes import FakeClock
+
+    clock = FakeClock()
+    questions = Questions(clock)
+    choices = (Choice("a"), Choice("b"))
+    questions.ask("open keys", choices)
+    pending = questions.take()
+    assert pending is not None
+    questions.picked(pending, 0)
+    other = questions.other()
+    assert other is not None and other[1] == 1
+    assert questions.other() is None  # only once
+
+
+def test_the_other_one_needs_exactly_two_choices() -> None:
+    from sayso.brain.clarify import Questions
+    from sayso.models import Choice
+    from tests.fakes import FakeClock
+
+    questions = Questions(FakeClock())
+    questions.ask("x", (Choice("a"), Choice("b"), Choice("c")))
+    pending = questions.take()
+    questions.picked(pending, 0)
+    assert questions.other() is None
+
+
+def test_the_other_one_expires() -> None:
+    from sayso.brain.clarify import Questions
+    from sayso.models import Choice
+    from tests.fakes import FakeClock
+
+    clock = FakeClock()
+    questions = Questions(clock)
+    questions.ask("x", (Choice("a"), Choice("b")))
+    pending = questions.take()
+    questions.picked(pending, 1)
+    clock.sleep(121)
+    assert questions.other() is None

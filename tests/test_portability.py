@@ -9,6 +9,8 @@ MAC_ONLY = (
     "sayso.app",
     "sayso.ui.overlay",
     "sayso.ui.menubar",
+    "sayso.ui.token_chip",
+    "sayso.voice.speak_mac",
     "sayso.ui.permissions_mac",
     "sayso.__main__",
     "sayso.actions.backend_mac",

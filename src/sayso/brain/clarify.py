@@ -14,6 +14,7 @@ from sayso.clock import Clock
 from sayso.models import Choice
 
 QUESTION_TTL_S = 60.0
+OTHER_TTL_S = 120.0
 CANCEL: Literal["cancel"] = "cancel"
 _NUMBERS = {
     word: index
@@ -40,6 +41,21 @@ class Questions:
     def __init__(self, clock: Clock) -> None:
         self._clock = clock
         self._open: PendingQuestion | None = None
+        self._picked: tuple[PendingQuestion, int, float] | None = None
+
+    def picked(self, pending: PendingQuestion, index: int) -> None:
+        """The owner chose `index`; "the other one" may follow."""
+        self._picked = (pending, index, self._clock.monotonic())
+
+    def other(self) -> tuple[PendingQuestion, int] | None:
+        """The choice not taken, when there were exactly two and the pick was recent."""
+        taken, self._picked = self._picked, None
+        if taken is None:
+            return None
+        pending, index, at = taken
+        if len(pending.choices) != 2 or self._clock.monotonic() - at > OTHER_TTL_S:
+            return None
+        return pending, 1 - index
 
     def ask(self, heard: str, choices: Sequence[Choice]) -> None:
         self._open = PendingQuestion(self._clock.monotonic(), heard, tuple(choices))

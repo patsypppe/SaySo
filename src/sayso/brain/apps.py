@@ -71,6 +71,23 @@ def merge_apps(installed: Sequence[AppInfo], running: Sequence[AppInfo]) -> tupl
     return tuple(merged)
 
 
+# What people say for apps whose names are long. The owner's own aliases and exact names win.
+BUILT_IN_ALIASES: Mapping[str, str] = {
+    "vs code": "Visual Studio Code",
+    "vscode": "Visual Studio Code",
+    "visual studio": "Visual Studio Code",
+    "chat gpt": "ChatGPT",
+}
+
+
+def _matching(wanted: set[str], apps: Sequence[AppInfo]) -> tuple[AppInfo, ...]:
+    found: dict[str, AppInfo] = {}
+    for app in apps:
+        if normalize_name(app.name) in wanted:
+            found.setdefault(app.bundle_id, app)
+    return tuple(found.values())
+
+
 def find_apps(spoken: str, apps: Sequence[AppInfo], aliases: Mapping[str, str]) -> tuple[AppInfo, ...]:
     """Every different app (by bundle id) whose name is exactly the spoken one or its alias."""
     wanted = {normalize_name(spoken)}
@@ -80,11 +97,10 @@ def find_apps(spoken: str, apps: Sequence[AppInfo], aliases: Mapping[str, str]) 
         if normalize_name(alias) in wanted
     }
     wanted.discard("")
-    found: dict[str, AppInfo] = {}
-    for app in apps:
-        if normalize_name(app.name) in wanted:
-            found.setdefault(app.bundle_id, app)
-    return tuple(found.values())
+    if (found := _matching(wanted, apps)) or len(wanted) > 1:
+        return found
+    built_in = BUILT_IN_ALIASES.get(normalize_name(spoken))
+    return _matching({normalize_name(built_in)}, apps) if built_in else ()
 
 
 class AppCache:

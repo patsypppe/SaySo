@@ -280,3 +280,37 @@ def test_the_assistant_cannot_quit_by_a_near_name() -> None:
     actions, backend = make_actions(apps=(AppInfo("Claude", "a"),))
     assert not actions.run("quit_app", {"name": "cloud"}).ok
     assert backend.calls == []
+
+
+def test_preloaded_ids_can_be_clicked_without_read_screen() -> None:
+    backend = FakeBackend(front=NOTES)
+    controls = (ScreenElement("AXButton", "Explorer", "", handle="h1"),)
+    actions = AgentActions(
+        backend, Executor(backend, FakeClock(), Config()), APPS,
+        preloaded=controls, preloaded_app_id=NOTES.bundle_id,
+    )
+    actions.begin(CancelToken())
+    assert actions.run("click_element", {"id": 1}).ok
+    assert backend.calls_to("press_element") == ["h1"]
+
+
+def test_preloaded_ids_are_dropped_when_the_front_app_differs() -> None:
+    backend = FakeBackend(front=NOTES)
+    controls = (ScreenElement("AXButton", "Explorer", "", handle="h1"),)
+    actions = AgentActions(
+        backend, Executor(backend, FakeClock(), Config()), APPS,
+        preloaded=controls, preloaded_app_id=CODE.bundle_id,
+    )
+    actions.begin(CancelToken())
+    assert not actions.run("click_element", {"id": 1}).ok
+    assert backend.calls_to("press_element") == []
+
+
+def test_read_screen_is_refused_on_a_secret_window() -> None:
+    backend = FakeBackend(front=NOTES)
+    actions = AgentActions(
+        backend, Executor(backend, FakeClock(), Config()), APPS, secret_window=True
+    )
+    actions.begin(CancelToken())
+    step = actions.run("read_screen", {})
+    assert not step.ok and "key files" in step.text

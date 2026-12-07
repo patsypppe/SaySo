@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 
+from sayso.actions.backend_base import FileFacts
 from sayso.actions.keys import Shortcut
 from sayso.models import AppInfo, FocusedField, FrontDetails, Screen
 
@@ -35,6 +36,8 @@ class PretendMac:
         details: FrontDetails | None = None,
         in_view: bool = True,
         dock_shows: bool = True,
+        facts: Mapping[str, FileFacts] | None = None,
+        default_apps: Mapping[str, AppInfo] | None = None,
     ) -> None:
         self.front = front
         self._menus = list(menus)
@@ -42,7 +45,10 @@ class PretendMac:
         self._details = details or FrontDetails()
         self._in_view = in_view
         self._dock_shows = dock_shows
+        self._facts = dict(facts or {})
+        self._default_apps = dict(default_apps or {})
         self.details_reads = 0
+        self.outline_reads = 0
         self._running = {app.bundle_id: app for app in running}
         self._default_browser = default_browser
         self._control = control
@@ -125,6 +131,15 @@ class PretendMac:
     def open_folder(self, path: str, app: AppInfo | None) -> None:
         self._call("open_folder", (path, app))
 
+    def file_facts(self, path: str) -> FileFacts:
+        return self._facts.get(path, FileFacts())
+
+    def default_app(self, path: str) -> AppInfo | None:
+        return self._default_apps.get(path.rsplit(".", 1)[-1].casefold())
+
+    def open_file(self, path: str, app: AppInfo) -> None:
+        self._call("open_file", (path, app))
+
     def press(self, shortcut: Shortcut) -> None:
         self._call("press", shortcut)
 
@@ -141,8 +156,9 @@ class PretendMac:
         self._call("insert_text", text)
         return self._insert_ok
 
-    def front_details(self, app: AppInfo) -> FrontDetails:
+    def front_details(self, app: AppInfo, *, outline: bool = False) -> FrontDetails:
         self.details_reads += 1
+        self.outline_reads += int(outline)
         if "front_details" in self._errors:
             raise self._errors["front_details"]
         return self._details

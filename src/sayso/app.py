@@ -23,6 +23,7 @@ from sayso.storage.config import Config, default_config_path, load_config
 from sayso.storage.eventlog import EventLog, default_log_path
 from sayso.storage.history import (
     HistoryStore,
+    Tokens,
     UsageMeter,
     default_history_path,
     default_usage_path,
@@ -37,10 +38,13 @@ from sayso.ui.permissions import Permission, PermissionState, describe_permissio
 from sayso.ui.permissions_mac import MacPermissions
 from sayso.ui.settings_model import SettingsService
 from sayso.ui.settings_window import SettingsWindow, pick_folder
+from sayso.ui.token_chip import TokenChip
+from sayso.ui.token_text import short_count
 from sayso.voice.audio import MacAudioSource
 from sayso.voice.custom_lm import CustomSpeech, command_phrases, default_speech_cache
 from sayso.voice.hotkey import HotkeySignal, HotkeyTranslator, lookup_hotkey
 from sayso.voice.hotkey_tap import EventTap, HotkeyError, input_monitoring_allowed
+from sayso.voice.speak_mac import MacSpeaker
 from sayso.voice.smart_turn import SmartTurnJudge, default_model_path
 from sayso.voice.stt_apple import AppleSpeechProvider, compile_custom_model
 from sayso.voice.vocabulary import build_contextual_strings
@@ -62,8 +66,15 @@ class ThreadBackground:
 class MainThreadUi:
     """Hops every update to the main thread, where AppKit may be touched."""
 
-    def __init__(self, overlay: Overlay) -> None:
+    def __init__(
+        self,
+        overlay: Overlay,
+        chip: TokenChip | None = None,
+        mode: Callable[[], str] = lambda: "menu_bar",
+    ) -> None:
         self._overlay = overlay
+        self._chip = chip
+        self._mode = mode
         self._menu: MenuBarApp | None = None
 
     def attach(self, menu: MenuBarApp) -> None:
@@ -71,6 +82,18 @@ class MainThreadUi:
 
     def show(self, update: UiUpdate) -> None:
         AppHelper.callAfter(self._apply, update)
+
+    def show_tokens(self, today: Tokens, total: Tokens) -> None:
+        AppHelper.callAfter(self._show_tokens, today, total)
+
+    def _show_tokens(self, today: Tokens, total: Tokens) -> None:
+        if self._menu is not None:
+            self._menu.show_tokens(today, total)
+        if self._chip is not None:
+            if self._mode() == "menu_bar_and_panel":
+                self._chip.show(f"{short_count(today.total)} tokens today")
+            else:
+                self._chip.hide()
 
     def _apply(self, update: UiUpdate) -> None:
         self._overlay.apply(update)
@@ -120,7 +143,7 @@ def run() -> int:
     history = HistoryStore(default_history_path(), lambda: config.keep_history)
     meter = UsageMeter(default_usage_path())
     lessons = LessonStore(default_lessons_path())
-    ui = MainThreadUi(Overlay(config))
+    ui = MainThreadUi(Overlay(config), TokenChip(), lambda: config.current.token_display)
     apps = AppCache()
     apps.start_refreshing(APP_REFRESH_S)
     app_names = sorted(app.name for app in apps.apps)
@@ -165,6 +188,7 @@ def run() -> int:
         history=history,
         meter=meter,
         lessons=lessons,
+        speaker=MacSpeaker(lambda: config.language),
         names=lambda: RouteContext(apps.apps, config.aliases, config.sites, folders=config.folders),
     )
     runner = Runner(controller, HotkeyTranslator(spec))
@@ -187,6 +211,7 @@ def run() -> int:
 
     def settings_changed(old: Config, new: Config) -> None:
         log.log(None, "settings_changed")
+        ui.show_tokens(meter.last_days(1), meter.all_time())  # the display setting may have changed
         if old.listen_mode != new.listen_mode:
             controller.on_signal(HotkeySignal.CANCEL)  # never stay listening in the old mode
 
@@ -225,8 +250,11 @@ def run() -> int:
         log_folder=default_log_path().parent,
         on_quit=quit_app,
         open_settings=settings.show,
+        usage=lambda: (meter.last_days(1), meter.all_time()),
+        token_mode=lambda: config.current.token_display,
     )
     ui.attach(menu)
+    meter.subscribe(ui.show_tokens)
     for problem in (loaded.warning, model_problem):
         if problem:
             ui.show(UiUpdate(STARTUP_ID, State.IDLE, "notice", problem))

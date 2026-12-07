@@ -24,6 +24,8 @@ class Case:
     cut_off: bool = False
     tags: tuple[str, ...] = ()
     skip: str = ""
+    before: tuple[str, ...] = ()  # earlier things said, run first and not scored
+    unsure: tuple[str, ...] = ()  # words heard with low confidence
 
 
 def _texts(value: object) -> tuple[str, ...]:
@@ -49,6 +51,23 @@ def _check_mac(mac: object) -> Mapping[str, object]:
         if key in mac and not isinstance(mac[key], str):
             raise ValueError
     if "field" in mac and not isinstance(mac["field"], dict):
+        raise ValueError
+    if "files" in mac:
+        _texts(mac["files"])
+    if "document" in mac and not isinstance(mac["document"], str):
+        raise ValueError
+    if "folders" in mac and not (
+        isinstance(mac["folders"], list)
+        and all(
+            isinstance(row, dict) and isinstance(row.get("name"), str) and isinstance(row.get("path"), str)
+            for row in mac["folders"]
+        )
+    ):
+        raise ValueError
+    if "controls" in mac and not (
+        isinstance(mac["controls"], list)
+        and all(isinstance(row, list) and len(row) >= 2 for row in mac["controls"])
+    ):
         raise ValueError
     for key in ("menus", "screen"):
         if key in mac and not all(isinstance(row, list) for row in mac[key]):
@@ -85,6 +104,8 @@ def parse_case(raw: object, line: int) -> Case:
             cut_off=raw.get("cut_off") is True,
             tags=_texts(raw.get("tags", [])),
             skip=skip,
+            before=_texts(raw.get("before", [])),
+            unsure=_texts(raw.get("unsure", [])),
         )
     except (ValueError, KeyError, TypeError):
         raise ValueError(f"line {line} is not a valid case") from None

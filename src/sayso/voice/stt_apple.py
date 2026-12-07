@@ -7,6 +7,7 @@ Results arrive on a private serial queue, never the main thread.
 
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -87,7 +88,7 @@ class _Session:
         return " ".join(part for part in (*self.closed, latest) if part)
 
     def heard(self) -> Heard:
-        return heard_from(self.text or "", self.stretches)
+        return replace(heard_from(self.text or "", self.stretches), tuned=self.tuned)
 
 
 def _error_for(error: Any) -> SpeechError | None:

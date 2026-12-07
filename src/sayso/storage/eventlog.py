@@ -17,7 +17,7 @@ from sayso.clock import Clock
 SCHEMA_VERSION = 1
 ALLOWED_FIELDS = frozenset(
     {"duration_ms", "status", "reason", "state", "action", "peak_level", "chunks", "code",
-     "end", "wait_ms", "turn_p", "kind", "alternatives", "confidence"}
+     "end", "wait_ms", "turn_p", "kind", "alternatives", "confidence", "count", "tuned", "lang"}
 )
 DEFAULT_MAX_BYTES = 1_000_000
 DEFAULT_BACKUPS = 3

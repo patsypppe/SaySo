@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from sayso.models import Action, ActionName
+from sayso.safety import BROWSER_IDS
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,12 @@ _FIXED: Mapping[ActionName, Shortcut] = MappingProxyType(
         ActionName.LAST_TAB: Shortcut("9", ("command",)),
         ActionName.CLOSE_TAB: Shortcut("w", ("command",)),
         ActionName.REOPEN_TAB: Shortcut("t", ("command", "shift")),
+        ActionName.SEND: Shortcut("return"),
+        ActionName.UNDO: Shortcut("z", ("command",)),
+        ActionName.REDO: Shortcut("z", ("command", "shift")),
+        ActionName.GO_BACK: Shortcut("[", ("command",)),
+        ActionName.GO_FORWARD: Shortcut("]", ("command",)),
+        ActionName.SAVE: Shortcut("s", ("command",)),
     }
 )
 
@@ -71,6 +78,21 @@ def shortcut_for(action: Action) -> Shortcut:
     if action.name is ActionName.SELECT_TAB:
         return Shortcut(action.args["number"], ("command",))
     return _FIXED[action.name]
+
+
+_COMMAND_RETURN = Shortcut("return", ("command",))
+_SEND_KEYS: Mapping[str, Shortcut] = MappingProxyType(
+    {"com.apple.mail": Shortcut("d", ("command", "shift")), "com.microsoft.Outlook": _COMMAND_RETURN}
+)
+
+
+def send_shortcut(bundle_id: str, title: str) -> Shortcut:
+    """The key that sends in the front app. Plain Return only adds a line in most mail apps."""
+    if bundle_id in _SEND_KEYS:
+        return _SEND_KEYS[bundle_id]
+    if bundle_id in BROWSER_IDS and any(web in title.casefold() for web in ("gmail", "outlook")):
+        return _COMMAND_RETURN
+    return _FIXED[ActionName.SEND]
 
 
 CHUNK_UNITS = 20  # what one keyboard event reliably carries

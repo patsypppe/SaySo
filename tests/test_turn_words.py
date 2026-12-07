@@ -40,3 +40,19 @@ def test_command_kind_needs_exact_names_and_never_the_front_app() -> None:
     assert command_kind("open crome", CONTEXT) == "none"
     assert command_kind("quit notes", CONTEXT) == "quit"
     assert command_kind("type open chrome", CONTEXT) == "literal"
+
+
+def test_now_type_is_composing() -> None:
+    assert classify("now type what is two plus two", CONTEXT) is WordsKind.COMPOSING
+
+
+def test_sentence_ending_in_type_is_unfinished() -> None:
+    assert classify("Not the answer type", CONTEXT) is WordsKind.UNFINISHED
+
+
+def test_sentence_ending_in_just_is_unfinished() -> None:
+    assert classify("type hello just", CONTEXT) is WordsKind.UNFINISHED
+
+
+def test_command_kind_is_literal_after_lead_words() -> None:
+    assert command_kind("okay now type hello", CONTEXT) == "literal"

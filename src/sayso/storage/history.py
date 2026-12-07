@@ -106,6 +106,11 @@ class UsageMeter:
         days = {} if data is None else _days_from(data)
         self._days = days or {}
         self._writable = writable and days is not None
+        self._listeners: tuple[Callable[[Tokens, Tokens], None], ...] = ()
+
+    def subscribe(self, listener: Callable[[Tokens, Tokens], None]) -> None:
+        """Called after every count with (today, all time), outside the lock."""
+        self._listeners = (*self._listeners, listener)
 
     def add(self, input_tokens: int, output_tokens: int) -> None:
         if not all(0 <= count <= MAX_PER_REPLY for count in (input_tokens, output_tokens)):
@@ -118,12 +123,21 @@ class UsageMeter:
             if self._writable:
                 counts = {d: [t.input, t.output, t.requests] for d, t in self._days.items()}
                 _write(self._path, {"version": 1, "days": counts})
+            today, total = self.last_days_unlocked(1), sum(self._days.values(), Tokens())
+        for listener in self._listeners:
+            try:
+                listener(today, total)
+            except Exception:  # noqa: BLE001 - a display must never stop the counting
+                pass
+
+    def last_days_unlocked(self, count: int) -> Tokens:
+        first = (date.fromisoformat(self._today()) - timedelta(days=count - 1)).isoformat()
+        return sum((t for day, t in self._days.items() if day >= first), Tokens())
 
     def last_days(self, count: int) -> Tokens:
         """Today and the days before it, `count` days in all."""
-        first = (date.fromisoformat(self._today()) - timedelta(days=count - 1)).isoformat()
         with self._lock:
-            return sum((t for day, t in self._days.items() if day >= first), Tokens())
+            return self.last_days_unlocked(count)
 
     def all_time(self) -> Tokens:
         with self._lock:

@@ -352,3 +352,16 @@ def test_exact_names_win_and_fuzzy_can_be_left_off() -> None:
     assert route("open clock", _near()).note == ""
     assert route("open cloud", _near(), fuzzy=False).status == "no_match"
     assert route("new tab in crome", _near(apps=(CHROME,))).status == "no_match"
+
+
+def test_open_vs_code_is_a_fixed_command() -> None:
+    from sayso.brain.router import RouteContext, route
+    from sayso.models import AppInfo
+    from sayso.storage.config import Config
+
+    code = AppInfo("Visual Studio Code", "com.microsoft.VSCode")
+    context = RouteContext((code,), Config().aliases, Config().sites)
+    result = route("Open VS code", context)
+    assert [(a.name.value, a.args["bundle_id"]) for a in result.actions] == [
+        ("open_app", "com.microsoft.VSCode")
+    ]

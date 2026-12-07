@@ -95,4 +95,4 @@ def test_screen_elements_keep_useful_ones_in_order_and_never_read_secrets() -> N
 
 def test_screen_elements_are_limited() -> None:
     window = Node("AXWindow", children=tuple(Node("AXButton", str(n)) for n in range(500)))
-    assert len(screen_elements(window, attribute, deadline=never)) == 150
+    assert len(screen_elements(window, attribute, deadline=never)) == 100

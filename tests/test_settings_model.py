@@ -238,3 +238,28 @@ def test_a_damaged_lessons_file_is_shown_and_only_forget_all_changes_it(tmp_path
     assert state["lessons_warning"] and state["error"] and path.read_text() == "not json"
     state = send(made, type="clear_lessons")
     assert state["lessons_warning"] == "" and not state["error"] and not path.exists()
+
+
+def test_token_display_can_be_changed_from_the_page(tmp_path) -> None:
+    from sayso.ui.settings_model import apply
+    from sayso.storage.config import Config
+
+    changed = apply(Config(), {"type": "set", "key": "token_display", "value": "off"})
+    assert changed.token_display == "off"
+    import pytest
+    from sayso.ui.settings_model import SettingsError
+
+    with pytest.raises(SettingsError):
+        apply(Config(), {"type": "set", "key": "token_display", "value": "huge"})
+
+
+def test_speak_results_can_be_switched_on_and_off() -> None:
+    from dataclasses import replace
+
+    from sayso.storage.config import Config
+    from sayso.ui.settings_model import SWITCHES, _set
+
+    assert "speak_results" in SWITCHES
+    on = _set(Config(), {"key": "speak_results", "value": True})
+    assert on.speak_results is True
+    assert _set(on, {"key": "speak_results", "value": False}) == replace(on, speak_results=False)

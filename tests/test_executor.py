@@ -308,6 +308,9 @@ def test_describe_never_includes_typed_text_or_query() -> None:
 
 @pytest.mark.parametrize("name", list(ActionName))
 def test_every_action_has_wording(name: ActionName) -> None:
-    act = action(name, CHROME, number="2", direction="up", text="t", query="q", url="https://a.b")
+    act = action(
+        name, CHROME, number="2", direction="up", text="t", query="q", url="https://a.b",
+        to="a@b.com", field="subject",
+    )
     for status in ("verified", "sent_unconfirmed"):
         assert describe(act, ActionResult(status)).endswith(".")

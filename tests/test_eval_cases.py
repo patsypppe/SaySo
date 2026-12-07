@@ -52,3 +52,25 @@ def test_drafts_are_prefilled_and_wait_for_a_verdict(tmp_path: Path) -> None:
     assert drafts[1]["expect"] == {"ask": True}
     path = write(tmp_path, *drafts)
     assert all(case.skip == "not labelled" for case in load_cases(path))
+
+
+def test_before_and_unsure_and_new_mac_keys_parse(tmp_path: Path) -> None:
+    mac = {
+        "folders": [{"name": "SaySo", "path": "/Users/me/SaySo"}],
+        "files": ["/Users/me/SaySo/a.py"],
+        "document": "/Users/me/SaySo/a.py",
+        "controls": [["AXButton", "Run"]],
+    }
+    (case,) = load_cases(write(tmp_path, {**GOOD, "before": ["type hi"], "unsure": ["Peru"], "mac": mac}))
+    assert case.before == ("type hi",) and case.unsure == ("Peru",)
+    assert case.mac["document"] == "/Users/me/SaySo/a.py"
+
+
+@pytest.mark.parametrize(
+    "mac",
+    [{"folders": "SaySo"}, {"folders": [{"name": "x"}]}, {"files": [1]}, {"controls": [["one"]]}],
+)
+def test_bad_folders_value_names_the_line_only(tmp_path: Path, mac: dict) -> None:
+    with pytest.raises(ValueError, match="line 1 is not a valid case") as error:
+        load_cases(write(tmp_path, {**GOOD, "mac": mac}))
+    assert "SaySo" not in str(error.value)

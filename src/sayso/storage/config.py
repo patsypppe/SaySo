@@ -79,11 +79,13 @@ class Config:
     screen_reading: bool = True
     learn_corrections: bool = True  # "no, I meant X" teaches a name
     custom_speech_model: bool = False  # experiment: Apple's recogniser taught your phrases
+    speak_results: bool = False  # say a short sentence when a command is done
     keep_history: bool = True  # the owner's words, on this Mac, for the History page
     block_permanent_delete: bool = True
     block_code_run: bool = True
     saved_sites_only: bool = False
     overlay_position: str = "bottom"  # or "top"
+    token_display: str = "menu_bar"  # "off", "menu_bar" or "menu_bar_and_panel"
     result_linger_s: float = 3.0
 
     def __post_init__(self) -> None:
@@ -204,6 +206,12 @@ def _flag(value: object) -> bool:
     return value
 
 
+def _token_display(value: object) -> str:
+    if value not in ("off", "menu_bar", "menu_bar_and_panel"):
+        raise ValueError("expected off, menu_bar or menu_bar_and_panel")
+    return str(value)
+
+
 def _position(value: object) -> str:
     if value not in ("bottom", "top"):
         raise ValueError("expected bottom or top")
@@ -262,11 +270,13 @@ VALIDATORS: Mapping[str, Callable[[object], object]] = MappingProxyType(
         "screen_reading": _flag,
         "keep_history": _flag,
         "custom_speech_model": _flag,
+        "speak_results": _flag,
         "learn_corrections": _flag,
         "block_permanent_delete": _flag,
         "block_code_run": _flag,
         "saved_sites_only": _flag,
         "overlay_position": _position,
+        "token_display": _token_display,
         "result_linger_s": _seconds,
     }
 )

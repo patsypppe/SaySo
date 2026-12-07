@@ -101,3 +101,31 @@ def test_a_damaged_history_file_is_left_alone_until_cleared(tmp_path: Path) -> N
     history.clear()
     history.add("open notes", result="ok", steps=(), tokens=0)
     assert len(store(tmp_path).entries()) == 1
+
+
+def test_subscribers_hear_each_add_with_today_and_total(tmp_path) -> None:
+    meter = UsageMeter(tmp_path / "usage.json", today=lambda: "2026-12-06")
+    heard = []
+    meter.subscribe(lambda today, total: heard.append((today.total, total.total)))
+    meter.add(100, 5)
+    meter.add(10, 1)
+    assert heard == [(105, 105), (116, 116)]
+
+
+def test_a_failing_subscriber_does_not_break_counting(tmp_path) -> None:
+    meter = UsageMeter(tmp_path / "usage.json", today=lambda: "2026-12-06")
+
+    def broken(_today, _total) -> None:
+        raise RuntimeError("no")
+
+    meter.subscribe(broken)
+    meter.add(100, 5)
+    assert meter.all_time().total == 105
+
+
+def test_out_of_range_counts_do_not_notify(tmp_path) -> None:
+    meter = UsageMeter(tmp_path / "usage.json", today=lambda: "2026-12-06")
+    heard = []
+    meter.subscribe(lambda today, total: heard.append(1))
+    meter.add(-1, 5)
+    assert heard == []

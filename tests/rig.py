@@ -14,6 +14,7 @@ from sayso.storage.eventlog import EventLog
 from sayso.storage.history import HistoryStore, UsageMeter
 from sayso.storage.transcripts import TranscriptSink
 from sayso.voice.hotkey import HotkeySignal
+from sayso.voice.speak import Speaker
 from sayso.voice.turn_base import TurnJudge
 from tests.fakes import (
     FakeAudioSource,
@@ -71,6 +72,7 @@ def make_rig(
     judge: TurnJudge | None = None,
     history: HistoryStore | None = None,
     meter: UsageMeter | None = None,
+    speaker: Speaker | None = None,
 ) -> Rig:
     clock = FakeClock()
     the_provider = provider or RecordingProvider()
@@ -108,6 +110,7 @@ def make_rig(
         judge=judge,
         history=history,
         meter=meter,
+        speaker=speaker,
         names=lambda: RouteContext((CHROME, NOTES, FINDER), the_config.aliases, the_config.sites),
     )
     return Rig(

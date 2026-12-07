@@ -21,7 +21,16 @@ def test_action_names_match_spec():
         "reopen_tab",
         "scroll",
         "type_text",
-            "open_folder",
+        "open_folder",
+        "open_file",
+        "compose_mail",
+        "fill_field",
+        "send",
+        "undo",
+        "redo",
+        "go_back",
+        "go_forward",
+        "save",
     }
 
 

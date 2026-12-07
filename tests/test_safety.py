@@ -132,3 +132,39 @@ def test_no_shell_or_applescript_anywhere_in_the_package() -> None:
     for source in (Path(__file__).parents[1] / "src" / "sayso").rglob("*.py"):
         text = source.read_text(encoding="utf-8")
         assert [word for word in banned if word in text] == [], source.name
+
+
+import pytest as _pytest
+
+from sayso.models import AppInfo as _AppInfo
+from sayso.safety import key_file_reason, would_run_reason
+
+
+@_pytest.mark.parametrize(
+    "name",
+    [".env", ".env.local", "server.pem", "id_rsa", "id_ed25519.pub", "creds.p12", "x.key",
+     "vault.kdbx", ".netrc", ".npmrc", ".pypirc", "credentials.json", "secrets.yaml", "ID_RSA"],
+)
+def test_key_files_refused(name: str) -> None:
+    assert key_file_reason(name)
+
+
+@_pytest.mark.parametrize("name", ["keys.py", "environment.md", "README.md", "monkey.txt", "env.py"])
+def test_ordinary_files_are_not_key_files(name: str) -> None:
+    assert key_file_reason(name) is None
+
+
+@_pytest.mark.parametrize("name", ["run.sh", "setup.command", "x.PY", "tool.app", "a.jar", "x.pkg", "x.webloc"])
+def test_runnable_extensions_refused_without_an_app(name: str) -> None:
+    assert would_run_reason(name, False, None)
+
+
+def test_executable_refused_without_an_app() -> None:
+    assert would_run_reason("noext", True, None)
+    assert would_run_reason("notes.txt", False, None) is None
+
+
+def test_runner_default_apps_refused() -> None:
+    launcher = _AppInfo("Python Launcher", "org.python.PythonLauncher")
+    assert would_run_reason("notes.txt", False, launcher)
+    assert would_run_reason("notes.txt", False, _AppInfo("TextEdit", "com.apple.TextEdit")) is None

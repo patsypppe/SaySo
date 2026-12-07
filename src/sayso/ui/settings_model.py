@@ -29,10 +29,12 @@ SWITCHES = (
     "keep_history",
     "learn_corrections",
     "custom_speech_model",
+    "speak_results",
 )
 CHOICES: Mapping[str, tuple[str, ...]] = {
     "listen_mode": ("toggle", "hold"),
     "overlay_position": ("bottom", "top"),
+    "token_display": ("off", "menu_bar", "menu_bar_and_panel"),
     "language": ("en-US", "en-GB", "en-IN", "en-AU"),
 }
 # Lowest, highest, and whether only whole numbers make sense.

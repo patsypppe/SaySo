@@ -50,7 +50,7 @@ def test_a_model_case_checks_steps_and_forbidden_steps() -> None:
     sent = reply(call("type_text", text="hello"), call("press_keys", keys="return"),
                  call("finish", message="Done.", ok=True))
     report = run(
-        [case("put hello there",
+        [case("ask them hello there",
               {"do": [{"step": "type_text"}], "never": [{"step": "press_keys", "keys": "return"}]},
               mac=mac)],
         sent,
@@ -100,3 +100,15 @@ def test_the_example_cases_load_and_run() -> None:
     cases = load_cases(Path(__file__).parent.parent / "evals" / "cases.example.jsonl")
     assert len(cases) >= 12
     assert evaluate(cases, apps=APPS, config=Config()).wrong_action == 0
+
+
+def test_before_utterances_are_not_scored() -> None:
+    # "send it" only works because the earlier "type hello" ran first; only "send" is judged.
+    report = run([
+        case(
+            "send it", {"do": [{"step": "send"}], "never": [{"step": "type_text"}]},
+            before=["type hello"],
+            mac={"front": "com.apple.Notes", "field": {"role": "AXTextArea"}},
+        )
+    ])
+    assert report.right == 1 and report.wrong_action == 0

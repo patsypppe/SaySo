@@ -288,3 +288,29 @@ def test_opening_the_app_again_shows_settings() -> None:
     delegate._app = {"_open_settings": lambda: shown.append(True)}
     delegate.applicationShouldHandleReopen_hasVisibleWindows_(None, False)
     assert shown == [True]
+
+
+def test_token_chip_never_becomes_key_and_joins_all_spaces() -> None:
+    import AppKit
+
+    from sayso.ui.token_chip import TokenChip
+
+    chip = TokenChip()
+    assert chip.panel.canBecomeKeyWindow() is False
+    assert chip.panel.canBecomeMainWindow() is False
+    assert chip.panel.ignoresMouseEvents() is True
+    behaviour = chip.panel.collectionBehavior()
+    for bit in (
+        AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces,
+        AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary,
+    ):
+        assert behaviour & bit
+
+
+def test_mac_speaker_starts_quiet_and_can_be_stopped_without_speaking() -> None:
+    from sayso.voice.speak_mac import MacSpeaker
+
+    speaker = MacSpeaker(lambda: "en-US")
+    assert speaker.speaking() is False
+    speaker.stop()  # nothing is said in tests
+    assert speaker.speaking() is False

@@ -26,6 +26,15 @@ class ActionName(StrEnum):
     SCROLL = "scroll"
     TYPE_TEXT = "type_text"
     OPEN_FOLDER = "open_folder"
+    OPEN_FILE = "open_file"
+    SEND = "send"
+    UNDO = "undo"
+    REDO = "redo"
+    GO_BACK = "go_back"
+    GO_FORWARD = "go_forward"
+    SAVE = "save"
+    COMPOSE_MAIL = "compose_mail"
+    FILL_FIELD = "fill_field"
 
 
 def _check_status(status: object, allowed: object) -> None:
@@ -112,6 +121,8 @@ class FrontDetails:
     field_role: str = ""
     field_label: str = ""
     selection: str = ""
+    document: str = ""  # the open file's path. Used to name it; never sent to the model
+    controls: tuple["ScreenElement", ...] = ()  # a short outline of the window's controls
 
 
 @dataclass(frozen=True)

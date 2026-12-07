@@ -62,3 +62,34 @@ def test_the_agent_is_told_never_to_type_somewhere_else() -> None:
     assert "never types into a terminal" in SYSTEM
     assert "Never type somewhere else instead" in SYSTEM
     assert "one short question" in SYSTEM
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["now type ls in the terminal", "can you type ls in the VS Code terminal"],
+)
+def test_now_type_in_a_terminal_is_refused(said: str) -> None:
+    assert route(said, CONTEXT).status == "unsupported"
+
+
+@pytest.mark.parametrize(
+    ("said", "typed"),
+    [
+        ("now type what is two plus two", "what is two plus two"),
+        ("can you type, see you at five", "see you at five"),
+        ("Were Type what's the answer", "what's the answer"),
+        ("type give me the answer for leetcode 145", "give me the answer for leetcode 145"),
+    ],
+)
+def test_lead_words_before_type_route_to_typing(said: str, typed: str) -> None:
+    result = route(said, CONTEXT)
+    assert [action.args["text"] for action in result.actions] == [typed]
+
+
+def test_a_dictation_in_mid_sentence_goes_to_the_assistant() -> None:
+    assert route("open notes and type buy milk", CONTEXT).status == "no_match"
+
+
+def test_now_search_google_for() -> None:
+    result = route("now search google for cats", CONTEXT)
+    assert result.actions[0].args["query"] == "cats"

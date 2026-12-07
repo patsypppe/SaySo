@@ -4,22 +4,38 @@ Called on the single action thread. Every call that changes something is claimed
 on the cancel token first, so after a cancel nothing more is sent.
 """
 
+import os
 import threading
 from collections.abc import Callable
 from urllib.parse import quote_plus
 
 from sayso.actions.backend_base import ActionBackend, BackendError
-from sayso.actions.keys import shortcut_for
+from sayso.actions.keys import Shortcut, send_shortcut, shortcut_for
+from sayso.brain.mail import Draft, compose_url, is_address, spoken_address
 from sayso.clock import Clock
 from sayso.models import Action, ActionName, ActionResult, AppInfo
-from sayso.policy import app_refusal, folder_app_refusal
+from sayso.brain.files import inside
+from sayso.policy import (
+    app_refusal,
+    click_refusal,
+    file_app_refusal,
+    folder_app_refusal,
+    key_refusal,
+    link_refusal,
+)
 from sayso.safety import (
+    BROWSER_IDS,
+    TERMINAL_IDS,
+    TEXT_ROLES,
     field_block_reason,
+    key_file_reason,
     keys_block_reason,
+    press_block_reason,
     quit_block_reason,
     sanitize_text,
     typing_block_reason,
     url_block_reason,
+    would_run_reason,
 )
 from sayso.storage.config import Config
 
@@ -32,6 +48,16 @@ NEEDS_ACCESSIBILITY = ActionResult("blocked", "Allow Accessibility in Permission
 SENT = ActionResult("sent_unconfirmed")
 VERIFIED = ActionResult("verified")
 FINDER = AppInfo("Finder", "com.apple.finder")
+FOCUS_WAIT_S = 0.15  # for a field to take the cursor after it is clicked
+FIELD_LABELS = {
+    "subject": ("subject",), "body": ("message body", "body"), "cc": ("cc",), "bcc": ("bcc",),
+}
+FRONT_KEYS = frozenset(
+    {
+        ActionName.SEND, ActionName.UNDO, ActionName.REDO,
+        ActionName.GO_BACK, ActionName.GO_FORWARD, ActionName.SAVE,
+    }
+)
 
 
 class _Cancelled(Exception):
@@ -126,6 +152,10 @@ class Executor:
             ActionName.SCROLL: self._scroll,
             ActionName.TYPE_TEXT: self._type,
             ActionName.OPEN_FOLDER: self._folder,
+            ActionName.OPEN_FILE: self._file,
+            ActionName.COMPOSE_MAIL: self._mail,
+            ActionName.FILL_FIELD: self._fill,
+            **dict.fromkeys(FRONT_KEYS, self._front_keys),
         }
         try:
             _check(token)
@@ -265,6 +295,34 @@ class Executor:
         self._bring_front(app or FINDER, token, activate=False)
         return SENT
 
+    def _file(self, action: Action, token: CancelToken) -> ActionResult:
+        """Open a file from a saved folder in an app. Never a key press; never runs it."""
+        args = action.args
+        path, folder = args["path"], args["folder"]
+        # Only files in folders the owner added, checked now: it may have been removed since.
+        if folder not in {saved.path for saved in self._config.folders} or not inside(path, folder):
+            return ActionResult("blocked", "That file is not in a folder saved in SaySo Settings.")
+        if refused := key_file_reason(os.path.basename(path)):
+            return ActionResult("blocked", refused)
+        facts = self._backend.file_facts(path)
+        if not facts.exists or not facts.regular or facts.package:
+            return ActionResult("blocked", "That is not a file SaySo can open.")
+        app = None
+        if "bundle_id" in args:
+            app = AppInfo(args["app_name"], args["bundle_id"], args.get("app_path"))
+            if refused := file_app_refusal(app, self._config):
+                return ActionResult("blocked", refused)
+        else:
+            app = self._backend.default_app(path)
+            if refused := would_run_reason(os.path.basename(path), facts.executable, app):
+                return ActionResult("blocked", refused)
+            if app is None or (refused := file_app_refusal(app, self._config)):
+                return ActionResult("blocked", refused or "No app is set to open that file.")
+        _check(token)
+        _change(token, lambda: self._backend.open_file(path, app))
+        self._bring_front(app, token, activate=False)
+        return SENT
+
     def _tab(self, action: Action, token: CancelToken) -> ActionResult:
         app = _app(action)
         if blocked := self._off_limits(app):
@@ -282,6 +340,102 @@ class Executor:
             return ActionResult("blocked", refused)
         _change(token, lambda: self._backend.press(shortcut_for(action)))
         return SENT
+
+    def _front_keys(self, action: Action, token: CancelToken) -> ActionResult:
+        """send, undo, redo, back, forward, save: a key in the app already in front.
+
+        Never brings an app forward. The front app must still be the one meant.
+        """
+        if not self._backend.can_control():
+            return NEEDS_ACCESSIBILITY
+        intended = action.args.get("bundle_id")
+        front = self._backend.front_app()
+        if refused := keys_block_reason(front, intended):
+            return ActionResult("blocked", refused)
+        assert front is not None
+        if blocked := self._off_limits(front):
+            return blocked
+        shortcut = self._shortcut(action, front)
+        if refused := key_refusal(front, shortcut.key, shortcut.modifiers, self._config):
+            return ActionResult("blocked", refused)
+        field = self._backend.focused_field(front)
+        if refused := press_block_reason(
+            front, intended, shortcut.key, shortcut.modifiers, self._backend.secure_input(), field
+        ):
+            return ActionResult("blocked", refused)
+        _check(token)
+        if not token.begin():
+            raise _Cancelled
+        self._backend.press(shortcut)
+        return SENT
+
+    def _shortcut(self, action: Action, front: AppInfo) -> Shortcut:
+        if action.name is not ActionName.SEND:
+            return shortcut_for(action)
+        title = ""
+        if front.bundle_id in BROWSER_IDS:  # a web mail page sends with a different key
+            try:
+                title = self._backend.front_details(front).title
+            except BackendError:
+                title = ""
+        return send_shortcut(front.bundle_id, title)
+
+    def _mail(self, action: Action, token: CancelToken) -> ActionResult:
+        """A Gmail draft from a link. It is never sent from here."""
+        args = action.args
+        if not is_address(args.get("to", "")):
+            return ActionResult("blocked", "That is not an email address.")
+        url = compose_url(Draft(args["to"], args.get("subject", ""), args.get("body", "")))
+        if refused := link_refusal(url, self._config):
+            return ActionResult("blocked", refused)
+        return self._open_url(url, token)
+
+    def _fill(self, action: Action, token: CancelToken) -> ActionResult:
+        """Click the field with this label, then type into it. Nothing else is ever pressed."""
+        name, spoken = action.args["field"], action.args["text"]
+        if name not in FIELD_LABELS:
+            return ActionResult("blocked", "SaySo does not know that field.")
+        words = spoken_address(spoken) if name in ("cc", "bcc") else spoken
+        text = sanitize_text(words or "")
+        if not text.strip():
+            return ActionResult("blocked", "That is not an email address." if words is None else "There was nothing to type.")
+        if not self._config.screen_reading:
+            return ActionResult("blocked", "Screen reading is switched off in SaySo Settings.")
+        if not self._backend.can_control():
+            return NEEDS_ACCESSIBILITY
+        front = self._backend.front_app()
+        if front is None:
+            return ActionResult("blocked", "Could not tell which app is in front.")
+        if front.bundle_id in TERMINAL_IDS:
+            return ActionResult("blocked", "SaySo does not type into terminals.")
+        if blocked := self._off_limits(front):
+            return blocked
+        if self._backend.secure_input():
+            return ActionResult("blocked", "SaySo does not type during secure input.")
+        found = [
+            element
+            for element in self._backend.read_screen(front).elements
+            if element.role in TEXT_ROLES
+            and element.label.casefold().strip(" \u202a\u202c:") in FIELD_LABELS[name]
+        ]
+        shown = name.capitalize()
+        if len(found) != 1:
+            kind = "I couldn't find" if not found else "More than one field is called"
+            return ActionResult("failed", f"{kind} a {shown} field here. Nothing was typed.")
+        element = found[0]
+        if refused := click_refusal(front, element.label, self._config):
+            return ActionResult("blocked", refused)
+        _check(token)
+        if not token.begin():
+            raise _Cancelled
+        self._backend.press_element(element.handle)
+        self._clock.sleep(FOCUS_WAIT_S)
+        _check(token)
+        refused = typing_block_reason(self._backend.front_app(), front.bundle_id, self._backend.secure_input())
+        field = self._backend.focused_field(front)
+        if refused or (refused := field_block_reason(field)) or field is None:
+            return ActionResult("blocked", refused or "No text field has the cursor.")
+        return VERIFIED if self._backend.insert_text(field, text) else SENT
 
     def _scroll(self, action: Action, token: CancelToken) -> ActionResult:
         if not self._backend.can_control():

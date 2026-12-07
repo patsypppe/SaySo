@@ -47,9 +47,19 @@ def test_send_it_knows_what_was_just_typed(tmp_path: Path) -> None:
     model = ScriptedModel(send_it())
     say, _ = make(tmp_path, backend, model)
     say("type hello there")
-    say("send it")
+    say("now make that bold")
     assert "type hello there" in system_prompt(model) and "Notes" in system_prompt(model)
-    assert model.requests[-1][1]["content"] == "send it"
+    assert model.requests[-1][1]["content"] == "now make that bold"
+    assert backend.changes() == ["insert_text", "press"]
+
+
+def test_send_it_after_typing_needs_no_model(tmp_path: Path) -> None:
+    backend = FakeBackend(front=NOTES, field=TEXT)
+    model = ScriptedModel()
+    say, _ = make(tmp_path, backend, model)
+    say("type hello there")
+    say("send it")
+    assert model.requests == []
     assert backend.changes() == ["insert_text", "press"]
 
 
@@ -74,7 +84,7 @@ def test_only_the_latest_commands_are_kept(tmp_path: Path) -> None:
     say, _ = make(tmp_path, FakeBackend(front=NOTES, field=TEXT), model)
     for number in range(KEEP + 1):
         say(f"type word{number}")
-    say("send it")
+    say("now make that bold")
     assert "word0" not in system_prompt(model) and f"word{KEEP}" in system_prompt(model)
 
 
@@ -130,3 +140,26 @@ def test_only_questions_are_remembered_from_the_reply(tmp_path: Path) -> None:
     say("start me a fresh one")
     say("try again")
     assert "no such menu" not in system_prompt(model)
+
+
+def test_summary_names_the_thing_and_subject() -> None:
+    from sayso.brain.memory import Memory
+    from tests.fakes import FakeClock
+
+    memory = Memory(FakeClock())
+    memory.add(
+        "open router py", "Visual Studio Code", ("open router.py",), True,
+        thing="Visual Studio Code (keys.py, SaySo)", subject="router.py",
+    )
+    line = memory.summary().splitlines()[-1]
+    assert line.startswith("- in Visual Studio Code (keys.py, SaySo): ")
+    assert "/Users" not in line
+
+
+def test_turns_without_a_thing_read_as_before() -> None:
+    from sayso.brain.memory import Memory
+    from tests.fakes import FakeClock
+
+    memory = Memory(FakeClock())
+    memory.add("scroll down", "Notes", ("scroll down",), True)
+    assert memory.summary().splitlines()[-1].startswith("- in Notes: ")

@@ -47,6 +47,7 @@ class Heard:
     confidence: float | None = None  # the least sure word; None if Apple gave none
     unsure: tuple[Unsure, ...] = ()
     marked: str | None = None  # the text with ", " where the speaker paused
+    tuned: bool = False  # the experimental custom model was used for this hearing
 
     def clues(self) -> dict[str, object]:
         """For the owner's test records: only what is known."""

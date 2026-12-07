@@ -4,6 +4,7 @@ These are small primitives. Every rule about when they may be used lives in the
 executor and safety.py, so it is tested without a Mac.
 """
 
+from dataclasses import dataclass
 from typing import Protocol
 
 from sayso.actions.keys import Shortcut
@@ -12,6 +13,14 @@ from sayso.models import AppInfo, FocusedField, FrontDetails, Screen
 
 class BackendError(Exception):
     """macOS refused or failed to do something."""
+
+
+@dataclass(frozen=True)
+class FileFacts:
+    exists: bool = True
+    regular: bool = True  # an ordinary file, not a folder
+    package: bool = False  # a bundle such as an .app, which opening would launch
+    executable: bool = False
 
 
 class ActionBackend(Protocol):
@@ -57,6 +66,16 @@ class ActionBackend(Protocol):
         """Open a folder in Finder, or in the given app. Refuses anything not a folder."""
         ...
 
+    def file_facts(self, path: str) -> FileFacts: ...
+
+    def default_app(self, path: str) -> AppInfo | None:
+        """The app macOS would use to open the file."""
+        ...
+
+    def open_file(self, path: str, app: AppInfo) -> None:
+        """Open the file in this app. Never runs it, and never presses a key."""
+        ...
+
     def press(self, shortcut: Shortcut) -> None: ...
 
     def scroll(self, pixels: int) -> None:
@@ -71,8 +90,12 @@ class ActionBackend(Protocol):
         """Insert at the cursor. True only if the text was then seen in the field."""
         ...
 
-    def front_details(self, app: AppInfo) -> FrontDetails:
-        """Title, focused control and selected text, read quickly. Never wakes the app."""
+    def front_details(self, app: AppInfo, *, outline: bool = False) -> FrontDetails:
+        """Title, focused control, selected text and the open file, read quickly.
+
+        With `outline`, also a short list of the window's controls. May ask a web-based app
+        to share its contents (once); never waits long.
+        """
         ...
 
     def menu_items(self, app: AppInfo) -> list[tuple[str, ...]]:

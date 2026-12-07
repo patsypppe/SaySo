@@ -18,6 +18,15 @@ _PHRASES = {
     ActionName.SCROLL: "scroll {direction}",
     ActionName.TYPE_TEXT: "typing",
     ActionName.OPEN_FOLDER: "open the {name} folder",
+    ActionName.OPEN_FILE: "open {name}",
+    ActionName.SEND: "send",
+    ActionName.UNDO: "undo",
+    ActionName.REDO: "redo",
+    ActionName.GO_BACK: "go back",
+    ActionName.GO_FORWARD: "go forward",
+    ActionName.SAVE: "save",
+    ActionName.COMPOSE_MAIL: "open a draft",
+    ActionName.FILL_FIELD: "fill in {field}",
 }
 _VERIFIED = {
     ActionName.OPEN_APP: "Opened {name}.",
@@ -30,13 +39,20 @@ TYPED = "Typed, not sent. Say “send it” to send."
 
 
 def phrase(action: Action) -> str:
-    args = {"name": "", "number": "", "direction": "", **action.args}
+    args = {"name": "", "number": "", "direction": "", "field": "", **action.args}
     return _PHRASES[action.name].format_map(args)
 
 
 def describe(action: Action, result: ActionResult) -> str:
     if action.name is ActionName.TYPE_TEXT and result.status in ("verified", "sent_unconfirmed"):
         return f"{TYPED} {result.reason}".rstrip()
+    if action.name is ActionName.COMPOSE_MAIL and result.status in ("verified", "sent_unconfirmed"):
+        return f"Opened a draft to {action.args['to']}. Not sent. Say “send it” to send."
+    if action.name is ActionName.FILL_FIELD and result.status in ("verified", "sent_unconfirmed"):
+        return f"Filled in the {action.args['field']}. Not sent."
+    if action.name is ActionName.OPEN_FILE and result.status in ("verified", "sent_unconfirmed"):
+        where = action.args.get("app_name")
+        return f"Opened {action.args['name']}" + (f" in {where}." if where else ".")
     if result.status == "verified":
         wording = _VERIFIED.get(action.name)
         return f"Done: {phrase(action)}." if wording is None else wording.format_map(action.args)

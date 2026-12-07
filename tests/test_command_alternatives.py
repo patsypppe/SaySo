@@ -34,6 +34,7 @@ def test_the_other_hearing_is_used_and_said(tmp_path: Path) -> None:
     assert event(rig, "route")["status"] == "matched_alternative"
     final = event(rig, "final")
     assert (final["alternatives"], final["confidence"]) == (1, 0.31)
+    assert final["tuned"] is False and final["lang"] == "en-us"
     assert "nodes" not in rig.log_path.read_text(encoding="utf-8")
 
 

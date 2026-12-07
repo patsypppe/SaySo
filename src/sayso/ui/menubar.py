@@ -11,6 +11,8 @@ import rumps
 import rumps.rumps
 
 from sayso.controller import State, UiUpdate
+from sayso.storage.history import Tokens
+from sayso.ui.token_text import menu_title, meter_line
 from sayso.ui.permissions import (
     ACTION_ALLOW,
     Feature,
@@ -76,6 +78,8 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         log_folder: Path,
         on_quit: Callable[[], None],
         open_settings: Callable[[], None],
+        usage: Callable[[], tuple[Tokens, Tokens]] = lambda: (Tokens(), Tokens()),
+        token_mode: Callable[[], str] = lambda: "off",
     ) -> None:
         super().__init__(
             NAME,
@@ -88,6 +92,11 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         self._log_folder = log_folder
         self._on_quit = on_quit
         self._open_settings = open_settings
+        self._usage = usage
+        self._token_mode = token_mode
+        self._glyph = ""
+        self._today = usage()[0].total
+        self._tokens = rumps.MenuItem("Tokens: 0 today")
         self._error = False
         self._status = rumps.MenuItem("Ready")
         self._state = State.IDLE
@@ -101,6 +110,7 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
             self._status,
             self._last_heard,
             self._last,
+            self._tokens,
             None,
             self._permission_menu,
             settings,
@@ -109,7 +119,8 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
             rumps.MenuItem("Quit SaySo", callback=self._quit),
         ]
         self.refresh_permissions()
-        self._refresh_timer = rumps.Timer(lambda _timer: self.refresh_permissions(), REFRESH_S)
+        self.show_tokens(*self._usage())
+        self._refresh_timer = rumps.Timer(lambda _timer: self._tick(), REFRESH_S)
         self._refresh_timer.start()
 
     def apply(self, update: UiUpdate) -> None:
@@ -118,17 +129,31 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
                 self._error = False
             self._state = update.state
             self._render_status()
-            self.title = title_for(update.state, error=self._error)
+            self._set_glyph(title_for(update.state, error=self._error))
         elif update.kind == "heard":
             self._last_heard.title = f"Last heard: {_shorten(update.text)}"
         elif update.kind == "result":
             self._error = False
             self._last.title = f"Last result: {_shorten(update.text)}"
-            self.title = title_for(update.state, error=False)
+            self._set_glyph(title_for(update.state, error=False))
         elif update.kind == "notice":
             self._error = True
             self._last.title = f"Last result: {_shorten(update.text)}"
-            self.title = title_for(update.state, error=True)
+            self._set_glyph(title_for(update.state, error=True))
+
+    def _set_glyph(self, glyph: str) -> None:
+        self._glyph = glyph
+        self.title = menu_title(glyph, self._today, self._token_mode())
+
+    def show_tokens(self, today: Tokens, total: Tokens) -> None:
+        """Main thread. Today's total stays beside the icon and ticks up on every reply."""
+        self._today = today.total
+        self._tokens.title = meter_line(today, total)
+        self.title = menu_title(self._glyph, self._today, self._token_mode())
+
+    def _tick(self) -> None:
+        self.refresh_permissions()
+        self.show_tokens(*self._usage())  # also rolls over at midnight
 
     def refresh_permissions(self) -> None:
         states = self._permissions.current_states()

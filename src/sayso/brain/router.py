@@ -5,20 +5,31 @@ Anything else is "no_match", which will go to the AI agent in Milestone 3.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+from urllib.parse import urlsplit
 from typing import Literal
 
 from sayso.brain.apps import find_apps, normalize_name
+from sayso.brain.file_route import file_route
+from sayso.brain.files import FileSearch
+from sayso.brain.followups import followup
+from sayso.brain.mail import MAIL_HOST, find_draft, find_fill
 from sayso.brain.fuzzy import Candidate, pick, rank
+from sayso.brain.memory import Turn
+from sayso.brain.literal import (
+    NO_TERMINAL_REASON,
+    find_dictation,
+    find_search,
+    is_literal,
+)
 from sayso.models import Action, ActionName, AppInfo, Choice, RouteResult
 from sayso.safety import BROWSER_IDS, quit_block_reason
 from sayso.storage.config import Folder, Site
 from sayso.storage.lessons import Lesson
 
 NO_BROWSER_REASON = 'No browser to use. Say which one, such as "new tab in Chrome".'
-NO_TERMINAL_REASON = "SaySo does not type into terminals, so nothing was typed."
 LAST_NUMBERED_TAB = 8
 MAX_CHOICES = 3
 
@@ -40,41 +51,6 @@ _ORDINAL = rf"(?P<number>\d+(?:st|nd|rd|th)|{'|'.join(_ORDINALS)})"
 _LEADING_PLEASE = re.compile(r"^\s*please\b[\s,]*", re.IGNORECASE)
 _TRAILING_PLEASE = re.compile(r"[\s,]*\bplease$", re.IGNORECASE)
 _END_MARKS = " .!?,"
-_TYPE = re.compile(r"^type\s*[,:]?\s+(?P<rest>.+)$", re.IGNORECASE | re.DOTALL)
-_SEARCH = re.compile(r"^search\s+google\s+for\s*[,:]?\s+(?P<rest>.+)$", re.IGNORECASE | re.DOTALL)
-
-# "type a new message ..." and "type ... and send it" ask for more than dictation.
-# A closing "send" counts only after "and", "then" or a pause that was written as
-# punctuation, so "type can you send it" is still typed as heard.
-_THEN_SEND = (
-    r"(?:\b(?:and then|and|then)|(?<=\w)[.,;!?]) +(?:please )?"
-    r"(?:(?:send|submit)(?: it| that| this| the (?:message|chat))?"
-    r"|(?:press|hit|click) (?:the )?(?:enter|return|send)(?: button| key)?)"
-    r"(?: (?:to|in|on) (?:claude|chatgpt|the chat))?[\s.!?]*$"
-)
-_TYPE_INSTRUCTION = re.compile(
-    r"^(?:out )?(?:(?:a|the) )?new (?:message|chat|conversation)\b|" + _THEN_SEND,
-    re.IGNORECASE,
-)
-# "type ... in the search bar" names a place, so the cursor must be put there first.
-# A terminal is refused here: the words must not land wherever the cursor happens to be.
-_THEN = r"(?:,? and (?:send|run|execute|press enter|hit enter|press return|hit return)(?: it)?)?"
-_A_TERMINAL = (
-    r"(?:(?:the|my|a) )?(?:(?:vs|visual|studio|code|vscode|mac|integrated|new) )*terminal"
-)
-_IN_TERMINAL = re.compile(
-    rf"^(?:in|into) {_A_TERMINAL}\b"
-    rf"|\b(?:in|into|on|to) {_A_TERMINAL}(?: (?:window|tab))?"
-    rf"(?: (?:in|of|on) [\w .]+?)?{_THEN}[\s.!?]*$",
-    re.IGNORECASE,
-)
-_IN_NAMED_PLACE = re.compile(
-    r"\b(?:in|into|on) (?:the|my) (?:(?:google|chrome|youtube) )?"
-    r"(?:search (?:bar|box|field)|address bar|url bar|chat(?: box| window| bar)?"
-    r"|message (?:box|field)|text box|title field)"
-    r"(?: (?:in|on|of) [\w .]+?)?[\s.!?]*$",
-    re.IGNORECASE,
-)
 _NEW_TAB = re.compile(r"(?:open (?:a )?)?new tab(?: in (?P<browser>.+))?")
 # "go to the next tab in chrome": an optional verb before, an optional browser after.
 _GO = r"(?:(?:go|switch|jump|move) to )?(?:the )?"
@@ -117,6 +93,10 @@ class RouteContext:
     folders: tuple[Folder, ...] = ()
     # What the owner taught, by the misheard words. Never used to quit or to type.
     lessons: Mapping[str, Lesson] = MappingProxyType({})
+    last: Turn | None = None  # the latest command, if it was recent
+    files: FileSearch | None = None  # searches the saved folders, never anywhere else
+    prefer: Callable[[], str] = lambda: ""  # the current project's name, for breaking ties
+    running: tuple[str, ...] = ()  # names of the apps running now, for the assistant
 
 
 def _no_match() -> RouteResult:
@@ -147,28 +127,25 @@ def _several(
     )
 
 
-def _asks_for_more(rest: str) -> bool:
-    return bool(_TYPE_INSTRUCTION.search(rest) or _IN_NAMED_PLACE.search(rest))
-
-
 def _asks_after_a_pause(marked: str | None) -> bool:
     """"type hello", a pause, "send it": punctuation is off, so the pause is the comma."""
-    found = marked and _TYPE.match(_LEADING_PLEASE.sub("", marked).strip())
-    return bool(found and _TYPE_INSTRUCTION.search(found["rest"]))
+    found = marked and find_dictation(marked)
+    return bool(found and (found.send or found.instruction))
 
 
 def _literal(text: str, context: RouteContext, marked: str | None) -> RouteResult | None:
     """Typed text and search queries keep the words exactly as heard."""
-    command = _LEADING_PLEASE.sub("", text).strip()
-    if found := _TYPE.match(command):
-        if _IN_TERMINAL.search(found["rest"]):
+    if found := find_dictation(text):
+        if not found.whole:
+            return None  # "... and type X": the assistant acts, but X is fixed by code
+        if found.terminal:
             return RouteResult("unsupported", reason=NO_TERMINAL_REASON)
-        if _asks_for_more(found["rest"]) or _asks_after_a_pause(marked):
+        if found.send or found.place or found.instruction or _asks_after_a_pause(marked):
             return _no_match()
         front = {} if context.front_app is None else _app_args(context.front_app)
-        return _matched(ActionName.TYPE_TEXT, {"text": found["rest"], **front})
-    if found := _SEARCH.match(command):
-        return _matched(ActionName.SEARCH_GOOGLE, {"query": found["rest"]})
+        return _matched(ActionName.TYPE_TEXT, {"text": found.text, **front})
+    if query := find_search(text):
+        return _matched(ActionName.SEARCH_GOOGLE, {"query": query})
     return None
 
 
@@ -355,6 +332,13 @@ def _folder_command(text: str, context: RouteContext) -> RouteResult | None:
     return _matched(ActionName.OPEN_FOLDER, args)
 
 
+def _open_file(command: str, context: RouteContext) -> RouteResult | None:
+    return file_route(
+        command, apps=context.apps, aliases=context.aliases, folders=context.folders,
+        front_app=context.front_app, files=context.files, prefer=context.prefer(),
+    )
+
+
 def _tab_phrase(command: str) -> re.Match[str] | None:
     patterns = (_NEW_TAB, *(pattern for pattern, _ in _TAB_PHRASES), *_SELECT_TAB)
     return next((found for p in patterns if (found := p.fullmatch(command))), None)
@@ -365,8 +349,7 @@ def command_kind(text: str, context: RouteContext) -> Literal["fixed", "quit", "
 
     "fixed" is a whole command with exact names; "literal" holds free text.
     """
-    stripped = _LEADING_PLEASE.sub("", text).strip().rstrip(_END_MARKS)
-    if _TYPE.match(stripped) or _SEARCH.match(stripped):
+    if is_literal(text):
         return "literal"
     command = _normalize(text)
     if command in _NEVER_APPS:
@@ -386,6 +369,18 @@ def command_kind(text: str, context: RouteContext) -> Literal["fixed", "quit", "
     return "quit" if result.actions[0].name is ActionName.QUIT_APP else "fixed"
 
 
+def _mail(text: str, context: RouteContext) -> RouteResult | None:
+    """A draft to an address, or one field of the draft that is open. Never sends."""
+    if (draft := find_draft(text)) is not None:
+        if not any(urlsplit(site.url).hostname == MAIL_HOST for site in context.sites):
+            return None  # only Gmail is known; the assistant can try other mail
+        args = {"to": draft.to, "subject": draft.subject, "body": draft.body}
+        return _matched(ActionName.COMPOSE_MAIL, args)
+    if (fill := find_fill(text)) is not None:
+        return _matched(ActionName.FILL_FIELD, {"field": fill.field, "text": fill.text})
+    return None
+
+
 def route(
     text: str, context: RouteContext, *, marked: str | None = None, fuzzy: bool = True
 ) -> RouteResult:
@@ -400,6 +395,12 @@ def route(
         return _no_match()
     if command in ("scroll up", "scroll down"):
         return _matched(ActionName.SCROLL, {"direction": command.split()[1]})
+    if (key := followup(command, context.front_app, context.last)) and context.front_app:
+        return _matched(key, _app_args(context.front_app))
+    if (mail := _mail(text, context)) is not None:
+        return mail
+    if (opened := _open_file(command, context)) is not None:
+        return opened
     return (
         _tab(command, context)
         or _folder_command(command, context)

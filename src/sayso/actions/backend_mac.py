@@ -13,9 +13,11 @@ Findings from a probe on macOS 26.4.1:
 """
 
 import ctypes
+import os
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import AppKit
@@ -27,7 +29,7 @@ from PyObjCTools import AppHelper
 from sayso.actions.ax_front import read_front
 from sayso.actions.ax_search import find_focused_text
 from sayso.actions.ax_tree import find_menu_item, menu_paths, screen_elements
-from sayso.actions.backend_base import BackendError
+from sayso.actions.backend_base import BackendError, FileFacts
 from sayso.actions.keys import KEY_CODES, MODIFIER_FLAGS, Shortcut, text_chunks
 from sayso.actions.visibility import ScreenWindow, in_view
 from sayso.models import AppInfo, FocusedField, FrontDetails, Screen
@@ -42,6 +44,8 @@ WAKE_ATTRIBUTES = ("AXManualAccessibility", "AXEnhancedUserInterface")
 WAKE_LIMIT_S = 5.0
 WAKE_POLL_S = 0.25
 WAKE_SETTLE_S = 3.0
+OUTLINE_LIMIT_S = 0.4
+OUTLINE_WAKE_SETTLE_S = 0.3
 INSERT_CHECK_S = 0.5
 INSERT_POLL_S = 0.05
 DOCK_ID = "com.apple.dock"
@@ -267,6 +271,44 @@ class MacBackend:
             [url], app_url, configuration, None
         )
 
+    def file_facts(self, path: str) -> FileFacts:
+        files = Foundation.NSFileManager.defaultManager()
+        exists, is_folder = files.fileExistsAtPath_isDirectory_(path, None)
+        return FileFacts(
+            exists=bool(exists),
+            regular=bool(exists) and not is_folder,
+            package=bool(exists) and bool(_workspace().isFilePackageAtPath_(path)),
+            executable=bool(exists) and not is_folder and os.access(path, os.X_OK),
+        )
+
+    def default_app(self, path: str) -> AppInfo | None:
+        app_url = _workspace().URLForApplicationToOpenURL_(Foundation.NSURL.fileURLWithPath_(path))
+        if app_url is None:
+            return None
+        bundle = Foundation.NSBundle.bundleWithURL_(app_url)
+        bundle_id = None if bundle is None else bundle.bundleIdentifier()
+        if not bundle_id:
+            return None
+        app_path = str(app_url.path())
+        return AppInfo(Path(app_path).stem, str(bundle_id), app_path)
+
+    def open_file(self, path: str, app: AppInfo) -> None:
+        facts = self.file_facts(path)
+        if not facts.exists or not facts.regular or facts.package:
+            raise BackendError("not a file")
+        app_url = (
+            Foundation.NSURL.fileURLWithPath_(app.path)
+            if app.path is not None
+            else _workspace().URLForApplicationWithBundleIdentifier_(app.bundle_id)
+        )
+        if app_url is None:
+            raise BackendError("the app was not found")
+        configuration = AppKit.NSWorkspaceOpenConfiguration.configuration()
+        configuration.setActivates_(True)
+        _workspace().openURLs_withApplicationAtURL_configuration_completionHandler_(
+            [Foundation.NSURL.fileURLWithPath_(path)], app_url, configuration, None
+        )
+
     def press(self, shortcut: Shortcut) -> None:
         flags = 0
         for modifier in shortcut.modifiers:
@@ -364,8 +406,22 @@ class MacBackend:
             Quartz.CGEventKeyboardSetUnicodeString(event, units, chunk)
             _post(event)
 
-    def front_details(self, app: AppInfo) -> FrontDetails:
-        return read_front(self._app_root(app), _quick_attribute, secure_input=self.secure_input())
+    def front_details(self, app: AppInfo, *, outline: bool = False) -> FrontDetails:
+        root = self._app_root(app)
+        woken = self._wake_front(root)
+        if outline and woken:
+            time.sleep(OUTLINE_WAKE_SETTLE_S)  # a web-based app needs a moment after it is asked
+        return read_front(
+            root,
+            _quick_attribute,
+            secure_input=self.secure_input(),
+            outline_deadline=_deadline(OUTLINE_LIMIT_S) if outline else None,
+        )
+
+    def _wake_front(self, root: Any) -> bool:
+        """Ask the app to share its contents, once per process. Never waits."""
+        err, pid = AS.AXUIElementGetPid(root, None)
+        return err == 0 and self._wake(pid, root)
 
     def _app_root(self, app: AppInfo) -> Any:
         running = _on_main(lambda: _running(app.bundle_id))

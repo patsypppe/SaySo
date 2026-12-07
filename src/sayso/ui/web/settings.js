@@ -157,8 +157,9 @@
       el("div", { className: "adder" },
         button("Add folder…", () => send({ type: "add_folder" }), "main")),
       el("p", { className: "lead", style: "margin-top:14px", textContent:
-        "Say “open projects folder” or “open projects in VS Code”. SaySo opens only these by " +
-        "name. To stop it browsing elsewhere in Finder, switch Finder off under Apps." }),
+        "Say “open projects folder” or “open projects in VS Code”. Say “open keys dot py in " +
+        "VS Code” to open a file inside these folders. SaySo opens only these by name. To stop " +
+        "it browsing elsewhere in Finder, switch Finder off under Apps." }),
     ];
   }
 
@@ -249,6 +250,14 @@
         choose("overlay_position", "Listening panel", "Where the floating panel appears",
           [["bottom", "Bottom of the screen"], ["top", "Top of the screen"]]),
         slider("result_linger_s", "Keep results on screen", null, 1, seconds)),
+      group(
+        choose("token_display", "Token count", "Today’s tokens stay visible and tick up as SaySo works",
+          [["off", "Off"], ["menu_bar", "In the menu bar"],
+           ["menu_bar_and_panel", "Menu bar and a corner panel"]])),
+      group(
+        switchRow("speak_results", "Say results aloud",
+          "A short sentence such as “Opened keys.py in Visual Studio Code.” Never your words or " +
+          "anything from the screen. Listening restarts when it finishes; tap to cut it short")),
     ];
   }
 

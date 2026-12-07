@@ -8,7 +8,7 @@ code-running and permanent-delete blocks are not airtight: apps have other route
 from urllib.parse import urlsplit
 
 from sayso.models import AppInfo
-from sayso.safety import TERMINAL_IDS
+from sayso.safety import RUNNER_IDS, TERMINAL_IDS
 from sayso.storage.config import Config
 
 OWN_ID = "local.sayso.app"
@@ -49,7 +49,7 @@ def app_refusal(app: AppInfo, config: Config) -> str | None:
     return None
 
 
-def _is_editor(app: AppInfo) -> bool:
+def is_editor(app: AppInfo) -> bool:
     return app.bundle_id in CODE_EDITOR_IDS or app.bundle_id.startswith(JETBRAINS_PREFIX)
 
 
@@ -76,7 +76,7 @@ def key_refusal(
         in_finder = app.bundle_id == "com.apple.finder"
         if "shift" in held or (in_finder and "option" in held):
             return "Permanent delete is blocked in SaySo Settings."
-    if config.block_code_run and _is_editor(app) and _runs_code(key, held, app):
+    if config.block_code_run and is_editor(app) and _runs_code(key, held, app):
         return "Running code is blocked in SaySo Settings."
     return None
 
@@ -85,13 +85,13 @@ def click_refusal(app: AppInfo, label: str, config: Config) -> str | None:
     words = " ".join(label.split()).casefold()
     if config.block_permanent_delete and words.startswith(_PERMANENT):
         return "Permanent delete is blocked in SaySo Settings."
-    if config.block_code_run and _is_editor(app) and words.startswith(_RUN_WORDS):
+    if config.block_code_run and is_editor(app) and words.startswith(_RUN_WORDS):
         return "Running code is blocked in SaySo Settings."
     return None
 
 
 def menu_path_refusal(app: AppInfo, path: tuple[str, ...], config: Config) -> str | None:
-    if config.block_code_run and _is_editor(app) and path[0].casefold() in _RUN_MENUS:
+    if config.block_code_run and is_editor(app) and path[0].casefold() in _RUN_MENUS:
         return "Running code is blocked in SaySo Settings."
     return click_refusal(app, path[-1], config)
 
@@ -99,6 +99,13 @@ def menu_path_refusal(app: AppInfo, path: tuple[str, ...], config: Config) -> st
 def folder_app_refusal(app: AppInfo, config: Config) -> str | None:
     if app.bundle_id in TERMINAL_IDS:
         return "SaySo does not open folders in terminals."
+    return app_refusal(app, config)
+
+
+def file_app_refusal(app: AppInfo, config: Config) -> str | None:
+    """Files are never opened in an app that would run them."""
+    if app.bundle_id in RUNNER_IDS:
+        return f"SaySo does not open files in {app.name}."
     return app_refusal(app, config)
 
 

@@ -136,3 +136,31 @@ def test_cache_survives_any_error_from_a_refresh() -> None:
     cache = AppCache(lambda: results.pop(0))
     cache.refresh()  # the list is empty now, so pop raises IndexError
     assert cache.apps == (CHROME,)
+
+
+def test_vs_code_finds_visual_studio_code() -> None:
+    from sayso.brain.apps import find_apps
+    from sayso.models import AppInfo
+
+    code = AppInfo("Visual Studio Code", "com.microsoft.VSCode")
+    apps = (code, AppInfo("Notes", "com.apple.Notes"))
+    for spoken in ("VS Code", "vscode", "visual studio"):
+        assert find_apps(spoken, apps, {}) == (code,)
+
+
+def test_owner_alias_overrides_built_in() -> None:
+    from sayso.brain.apps import find_apps
+    from sayso.models import AppInfo
+
+    code = AppInfo("Visual Studio Code", "com.microsoft.VSCode")
+    notes = AppInfo("Notes", "com.apple.Notes")
+    assert find_apps("vs code", (code, notes), {"vs code": "Notes"}) == (notes,)
+
+
+def test_an_app_really_called_vs_code_wins() -> None:
+    from sayso.brain.apps import find_apps
+    from sayso.models import AppInfo
+
+    code = AppInfo("Visual Studio Code", "com.microsoft.VSCode")
+    odd = AppInfo("VS Code", "com.example.vscode")
+    assert find_apps("vs code", (code, odd), {}) == (odd,)

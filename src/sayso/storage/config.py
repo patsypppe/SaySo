@@ -73,6 +73,8 @@ class Config:
     agent_base_url: str = ""  # an OpenAI-compatible address; empty means no model
     # What the owner lets SaySo do. See policy.py.
     blocked_apps: tuple[str, ...] = ()
+    # Apps whose page is not a text field to macOS (Word, Pages): typing is allowed there.
+    typing_apps: tuple[str, ...] = ("com.microsoft.Word", "com.apple.iWork.Pages")
     folders: tuple[Folder, ...] = ()
     agent_enabled: bool = True
     smart_pause: bool = True  # wait longer or less long depending on the words
@@ -92,6 +94,7 @@ class Config:
         object.__setattr__(self, "aliases", MappingProxyType(dict(self.aliases)))
         object.__setattr__(self, "sites", tuple(self.sites))
         object.__setattr__(self, "blocked_apps", tuple(self.blocked_apps))
+        object.__setattr__(self, "typing_apps", tuple(self.typing_apps))
         object.__setattr__(self, "folders", tuple(self.folders))
 
 
@@ -264,6 +267,7 @@ VALIDATORS: Mapping[str, Callable[[object], object]] = MappingProxyType(
         "app_quit_timeout_s": _seconds,
         "agent_base_url": _base_url,
         "blocked_apps": _blocked_apps,
+        "typing_apps": _blocked_apps,  # the same shape: a list of app ids
         "folders": _folders,
         "agent_enabled": _flag,
         "smart_pause": _flag,
@@ -293,6 +297,16 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+# Lists that only ever take something away from SaySo: a damaged one keeps its readable items.
+LISTS_TO_SALVAGE = frozenset({"blocked_apps"})
+
+
+def _readable_items(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(dict.fromkeys(item for item in value if isinstance(item, str) and 0 < len(item) <= 200))
+
+
 def _defaults(problem: str) -> LoadResult:
     return LoadResult(Config(), f"config.json: {problem}. Using default settings.")
 
@@ -317,23 +331,26 @@ def _parse(data: bytes) -> LoadResult:
         return _defaults("it must hold a JSON object")
 
     values: dict[str, Any] = {}
+    ignored: list[str] = []
     for item in fields(Config):
         if item.name not in raw:
             continue
         try:
             values[item.name] = VALIDATORS[item.name](raw[item.name])
         except ValueError:
-            return _defaults(f"invalid value for '{item.name}'")
+            ignored.append(item.name)
+            if item.name in LISTS_TO_SALVAGE:  # a damaged list keeps what can be read
+                values[item.name] = _readable_items(raw[item.name])
 
     unknown = [key for key in raw if key not in VALIDATORS]
-    if not unknown:
-        return LoadResult(Config(**values))
-    named = ", ".join(
-        ascii(key[:MAX_KEY_CHARS]) for key in unknown[:MAX_NAMED_UNKNOWN_KEYS]
-    )
-    return LoadResult(
-        Config(**values), f"config.json: ignored unknown settings: {named}"
-    )
+    problems = []
+    if ignored:
+        problems.append(f"ignored invalid values for {', '.join(ignored)}; using defaults for them")
+    if unknown:
+        named = ", ".join(ascii(key[:MAX_KEY_CHARS]) for key in unknown[:MAX_NAMED_UNKNOWN_KEYS])
+        problems.append(f"ignored unknown settings: {named}")
+    warning = f"config.json: {'; '.join(problems)}" if problems else None
+    return LoadResult(Config(**values), warning)
 
 
 def load_config(path: Path) -> LoadResult:
@@ -362,6 +379,7 @@ def save_config(config: Config, path: Path) -> None:
     data["sites"] = [asdict(site) for site in config.sites]
     data["folders"] = [asdict(folder) for folder in config.folders]
     data["blocked_apps"] = list(config.blocked_apps)
+    data["typing_apps"] = list(config.typing_apps)
     text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     encoded = text.encode("utf-8")
     if len(encoded) > MAX_FILE_BYTES:

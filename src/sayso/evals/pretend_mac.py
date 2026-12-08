@@ -169,7 +169,7 @@ class PretendMac:
     def choose_menu(self, app: AppInfo, path: tuple[str, ...]) -> None:
         self._call("choose_menu", path)
 
-    def read_screen(self, app: AppInfo) -> Screen:
+    def read_screen(self, app: AppInfo, *, fields_only: bool = False) -> Screen:
         return self._screen
 
     def press_element(self, handle: object) -> None:

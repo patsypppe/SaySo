@@ -39,3 +39,9 @@ def test_short_pauses_never_get_longer_than_the_owner_set_when_the_model_is_sure
     assert wait_for(0.5, WordsKind.FIXED, 0.9, smart=True).seconds == 0.5
     assert wait_for(1.5, WordsKind.FIXED, 0.9, smart=True).seconds == 0.7
     assert wait_for(1.5, WordsKind.OTHER, 0.9, smart=True).seconds == 1.0
+
+
+def test_a_long_pause_does_not_make_a_finished_command_wait_long() -> None:
+    assert wait_for(5.0, WordsKind.FIXED, 0.9, smart=True).seconds == 1.0
+    assert wait_for(5.0, WordsKind.OTHER, 0.9, smart=True).seconds == 1.5
+    assert wait_for(5.0, WordsKind.FIXED, None, smart=True).seconds == 5.0  # no verdict: the pause

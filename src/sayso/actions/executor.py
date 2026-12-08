@@ -25,6 +25,7 @@ from sayso.policy import (
 )
 from sayso.safety import (
     BROWSER_IDS,
+    NO_PAGE_TYPING_IDS,
     TERMINAL_IDS,
     TEXT_ROLES,
     field_block_reason,
@@ -48,6 +49,10 @@ NEEDS_ACCESSIBILITY = ActionResult("blocked", "Allow Accessibility in Permission
 SENT = ActionResult("sent_unconfirmed")
 VERIFIED = ActionResult("verified")
 FINDER = AppInfo("Finder", "com.apple.finder")
+MAX_REPEATS = 5  # "undo three times": never more than this
+SCROLL_PAUSE_S = 0.03  # between the steps of a long scroll
+EDGE_STEPS = 25  # "all the way" is this many big steps, then it stops (a feed may never end)
+EDGE_FACTOR = 4
 FOCUS_WAIT_S = 0.15  # for a field to take the cursor after it is clicked
 FIELD_LABELS = {
     "subject": ("subject",), "body": ("message body", "body"), "cc": ("cc",), "bcc": ("bcc",),
@@ -56,6 +61,9 @@ FRONT_KEYS = frozenset(
     {
         ActionName.SEND, ActionName.UNDO, ActionName.REDO,
         ActionName.GO_BACK, ActionName.GO_FORWARD, ActionName.SAVE,
+        ActionName.COPY, ActionName.CUT, ActionName.PASTE, ActionName.SELECT_ALL, ActionName.FIND,
+        ActionName.RELOAD, ActionName.ZOOM_IN, ActionName.ZOOM_OUT, ActionName.CLOSE_WINDOW,
+        ActionName.NEW_WINDOW, ActionName.NEW_LINE,
     }
 )
 
@@ -366,10 +374,24 @@ class Executor:
         _check(token)
         if not token.begin():
             raise _Cancelled
-        self._backend.press(shortcut)
+        for press in range(self._times(action)):
+            if press:
+                self._clock.sleep(SCROLL_PAUSE_S)
+                _check(token)
+            self._backend.press(shortcut)
         return SENT
 
+    @staticmethod
+    def _times(action: Action) -> int:
+        """Undo and redo may repeat, up to MAX_REPEATS. Anything unreadable is once."""
+        if action.name not in (ActionName.UNDO, ActionName.REDO):
+            return 1
+        value = action.args.get("times", "1")
+        return min(MAX_REPEATS, int(value)) if value.isdecimal() and int(value) > 0 else 1
+
     def _shortcut(self, action: Action, front: AppInfo) -> Shortcut:
+        if action.name is ActionName.CLOSE_WINDOW and front.bundle_id in BROWSER_IDS:
+            return Shortcut("w", ("command", "shift"))  # Command-W would only close a tab
         if action.name is not ActionName.SEND:
             return shortcut_for(action)
         title = ""
@@ -414,7 +436,7 @@ class Executor:
             return ActionResult("blocked", "SaySo does not type during secure input.")
         found = [
             element
-            for element in self._backend.read_screen(front).elements
+            for element in self._backend.read_screen(front, fields_only=True).elements
             if element.role in TEXT_ROLES
             and element.label.casefold().strip(" \u202a\u202c:") in FIELD_LABELS[name]
         ]
@@ -435,6 +457,9 @@ class Executor:
         field = self._backend.focused_field(front)
         if refused or (refused := field_block_reason(field)) or field is None:
             return ActionResult("blocked", refused or "No text field has the cursor.")
+        _check(token)
+        self._backend.press(Shortcut("a", ("command",)))  # a correction replaces what was there
+        self._clock.sleep(FOCUS_WAIT_S)
         return VERIFIED if self._backend.insert_text(field, text) else SENT
 
     def _scroll(self, action: Action, token: CancelToken) -> ActionResult:
@@ -443,8 +468,23 @@ class Executor:
         if blocked := self._off_limits(self._backend.front_app()):
             return blocked
         sign = 1 if action.args["direction"] == "down" else -1
-        _change(token, lambda: self._backend.scroll(sign * self._config.scroll_pixels))
+        steps, pixels = self._scroll_plan(action.args.get("amount", "page"))
+        for step in range(steps):
+            if step:
+                self._clock.sleep(SCROLL_PAUSE_S)
+                _check(token)
+            _change(token, lambda: self._backend.scroll(sign * pixels))
         return SENT
+
+    def _scroll_plan(self, amount: str) -> tuple[int, int]:
+        """How many wheel steps, and how big. An unknown amount is a plain scroll."""
+        pixels = self._config.scroll_pixels
+        plans = {
+            "little": (1, max(1, pixels // 4)),
+            "more": (1, pixels * 2),
+            "edge": (EDGE_STEPS, pixels * EDGE_FACTOR),
+        }
+        return plans.get(amount, (1, pixels))
 
     def _typing_refusal(self, intended_id: str | None) -> str | None:
         front = self._backend.front_app()
@@ -466,7 +506,8 @@ class Executor:
         if blocked := self._off_limits(front):
             return blocked
         field = self._backend.focused_field(front)
-        refused = field_block_reason(field)
+        page_ok = front.bundle_id in self._config.typing_apps and front.bundle_id not in NO_PAGE_TYPING_IDS
+        refused = field_block_reason(field, page_ok=page_ok)
         if refused or field is None:
             return ActionResult("blocked", refused or "No text field has the cursor.")
         _check(token)

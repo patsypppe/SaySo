@@ -12,7 +12,7 @@ from typing import Any
 
 from sayso.models import AppInfo
 from sayso.policy import OWN_ID, SCRIPT_APP_IDS
-from sayso.safety import TERMINAL_IDS, url_block_reason
+from sayso.safety import NO_PAGE_TYPING_IDS, TERMINAL_IDS, url_block_reason
 from sayso.storage.config import Config, Folder, Site, save_config
 from sayso.storage.history import HistoryStore, Tokens, UsageMeter
 from sayso.storage.lessons import LessonStore
@@ -87,6 +87,17 @@ def _app(config: Config, message: Mapping[str, object]) -> Config:
     return replace(config, blocked_apps=others if allowed else (*others, bundle_id))
 
 
+def _typing_app(config: Config, message: Mapping[str, object]) -> Config:
+    """Let SaySo type on the page of an app (Word, Pages) that macOS shows as no text field."""
+    bundle_id, allowed = _text(message, "bundle_id", 200), message.get("allowed")
+    if type(allowed) is not bool:
+        raise SettingsError("That value is not allowed.")
+    if allowed and bundle_id in NO_PAGE_TYPING_IDS:
+        raise SettingsError("SaySo never types on the page of a browser, terminal or script app.")
+    others = tuple(item for item in config.typing_apps if item != bundle_id)
+    return replace(config, typing_apps=(*others, bundle_id) if allowed else others)
+
+
 def _add_site(config: Config, message: Mapping[str, object]) -> Config:
     name = _text(message, "name")
     url = _text(message, "url", MAX_URL_CHARS)
@@ -131,6 +142,7 @@ def _remove_folder(config: Config, message: Mapping[str, object]) -> Config:
 CHANGES: Mapping[str, Callable[[Config, Mapping[str, object]], Config]] = {
     "set": _set,
     "app": _app,
+    "typing_app": _typing_app,
     "add_site": _add_site,
     "remove_site": _remove_site,
     "add_alias": _add_alias,
@@ -321,6 +333,7 @@ class SettingsService:
                 "bundle_id": app.bundle_id,
                 "name": app.name,
                 "allowed": app.bundle_id not in config.blocked_apps,
+                "page": app.bundle_id in config.typing_apps,
                 "terminal": app.bundle_id in TERMINAL_IDS,
                 "script": app.bundle_id in SCRIPT_APP_IDS,
             }

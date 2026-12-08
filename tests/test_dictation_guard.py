@@ -123,7 +123,7 @@ def test_compose_request_has_no_dictation_rule(tmp_path: Path) -> None:
 
 
 def test_return_after_an_email_address_confirms_the_recipient_not_a_send() -> None:
-    backend = FakeBackend(front=NOTES, field=TEXT)
+    backend = FakeBackend(front=NOTES, field=FocusedField("AXComboBox", "", True, label="To"))
     actions = make(backend, TurnRules(may_send=False))
     assert actions.run("type_text", {"text": "pranavpat401@gmail.com"}).ok
     assert actions.run("press_keys", {"keys": "return"}).ok

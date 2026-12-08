@@ -12,7 +12,7 @@ from sayso.safety import RUNNER_IDS, TERMINAL_IDS
 from sayso.storage.config import Config
 
 OWN_ID = "local.sayso.app"
-SCRIPT_APP_IDS = frozenset({"com.apple.shortcuts", "com.apple.Automator"})
+SCRIPT_APP_IDS = frozenset({"com.apple.shortcuts", "com.apple.Automator", "com.apple.ScriptEditor2"})
 CODE_EDITOR_IDS = frozenset(
     {
         "com.microsoft.VSCode",

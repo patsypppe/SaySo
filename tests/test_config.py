@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -163,7 +164,6 @@ def test_huge_unknown_key_gives_short_warning(tmp_path):
         '{"aliases": {"a": 1}}',
         '{"aliases": {"": "Notes"}}',
         '{"aliases": {"a": " "}}',
-        '{"min_press_ms": 300, "aliases": {"a": 1}}',
         '{"sites": {}}',
         '{"sites": ["youtube"]}',
         '{"sites": [{}]}',
@@ -371,3 +371,16 @@ def test_speak_results_is_off_by_default_and_validated(tmp_path) -> None:
     assert load_config(path).config.speak_results is True
     path.write_text('{"speak_results": "yes"}', encoding="utf-8")
     assert load_config(path).config.speak_results is False  # a bad value falls back, with a warning
+
+
+def test_the_page_typing_list_is_saved_and_loaded(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    save_config(Config(typing_apps=("com.x.Doc",)), path)
+    assert load_config(path).config.typing_apps == ("com.x.Doc",)
+
+
+def test_a_good_value_next_to_a_bad_one_is_kept(tmp_path):
+    path = write(tmp_path, '{"min_press_ms": 300, "aliases": {"a": 1}}')
+    result = load_config(path)
+    assert result.config.min_press_ms == 300 and result.config.aliases == Config().aliases
+    assert result.warning and "aliases" in result.warning

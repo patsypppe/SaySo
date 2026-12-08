@@ -15,6 +15,7 @@ from sayso.brain.apps import find_apps, normalize_name
 from sayso.brain.file_route import file_route
 from sayso.brain.files import FileSearch
 from sayso.brain.followups import followup
+from sayso.brain.scrolling import parse_scroll
 from sayso.brain.mail import MAIL_HOST, find_draft, find_fill
 from sayso.brain.fuzzy import Candidate, pick, rank
 from sayso.brain.memory import Turn
@@ -80,7 +81,8 @@ _APP_COMMANDS = (
 )
 _OPEN = re.compile(r"open (?P<what>.+)")
 _IN_APP = re.compile(r"(?P<what>.+) in (?P<app>.+)")
-_NEVER_APPS = frozenset({"close window", "quit window"})
+MAIL_APP_IDS = frozenset({"com.apple.mail", "com.microsoft.Outlook"})
+_NEVER_APPS = frozenset({"quit window"})  # "close window" is a key press now
 
 
 @dataclass(frozen=True)
@@ -285,6 +287,21 @@ def _unknown_name(
     )
 
 
+_GO_TO = re.compile(r"^(?:(?:now|then|and) )?(?:go|navigate|jump|take me) to (?:the )?(?P<name>.+)$")
+
+
+def _go_to(command: str, context: RouteContext) -> RouteResult | None:
+    """"go to youtube" is "open youtube", but only for a name that exactly matches something."""
+    found = _GO_TO.fullmatch(command)
+    if found is None:
+        return None
+    opened = f"open {found['name']}"
+    for result in (_folder_command(opened, context), _app_command(opened, context)):
+        if result is not None and result.status == "matched":
+            return result
+    return None
+
+
 def _app_command(text: str, context: RouteContext, *, fuzzy: bool = False) -> RouteResult:
     for pattern, name in _APP_COMMANDS:
         found = pattern.fullmatch(text)
@@ -354,7 +371,7 @@ def command_kind(text: str, context: RouteContext) -> Literal["fixed", "quit", "
     command = _normalize(text)
     if command in _NEVER_APPS:
         return "none"
-    if command in ("scroll up", "scroll down"):
+    if parse_scroll(command) is not None:
         return "fixed"
     if found := _tab_phrase(command):
         browser = found["browser"]
@@ -376,9 +393,14 @@ def _mail(text: str, context: RouteContext) -> RouteResult | None:
             return None  # only Gmail is known; the assistant can try other mail
         args = {"to": draft.to, "subject": draft.subject, "body": draft.body}
         return _matched(ActionName.COMPOSE_MAIL, args)
-    if (fill := find_fill(text)) is not None:
+    if (fill := find_fill(text)) is not None and _may_be_writing_mail(context.front_app):
         return _matched(ActionName.FILL_FIELD, {"field": fill.field, "text": fill.text})
     return None
+
+
+def _may_be_writing_mail(front: AppInfo | None) -> bool:
+    """"subject to change" in Word is not a mail field: only a mail app or a browser may fill."""
+    return front is not None and (front.bundle_id in BROWSER_IDS or front.bundle_id in MAIL_APP_IDS)
 
 
 def route(
@@ -393,10 +415,11 @@ def route(
     command = _normalize(text)
     if command in _NEVER_APPS:
         return _no_match()
-    if command in ("scroll up", "scroll down"):
-        return _matched(ActionName.SCROLL, {"direction": command.split()[1]})
+    if (scrolled := parse_scroll(command)) is not None:
+        args = {"direction": scrolled.direction}
+        return _matched(ActionName.SCROLL, args | ({} if scrolled.amount == "page" else {"amount": scrolled.amount}))
     if (key := followup(command, context.front_app, context.last)) and context.front_app:
-        return _matched(key, _app_args(context.front_app))
+        return _matched(key[0], {**_app_args(context.front_app), **key[1]})
     if (mail := _mail(text, context)) is not None:
         return mail
     if (opened := _open_file(command, context)) is not None:
@@ -404,5 +427,6 @@ def route(
     return (
         _tab(command, context)
         or _folder_command(command, context)
+        or _go_to(command, context)
         or _app_command(command, context, fuzzy=fuzzy)
     )

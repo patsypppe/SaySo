@@ -39,6 +39,9 @@ under Settings, Websites & names. When two readings are close it shows numbered 
   it unless you say "and send it". To have it write something for you, say "compose" or
   "draft". If a word you typed was heard unclearly, SaySo types it but does not send; say
   "send it" once you have checked.
+- **Type in Word and Pages.** Their page is not a text field to macOS, so typing there is allowed for apps on a
+  short list (Settings → Apps → "Type on the page"). Controls, password fields and terminals stay refused.
+- **Scroll, undo and one-key commands by phrase.** "Scroll all the way down", "a little up", "page down", "undo that three times", "reload" (browsers only), "go to youtube" and "look up cheap flights" run without asking the assistant. Nothing is sent unless you say so: a send button, menu item or Mail's send key after typing is held until you say "send it".
 - **Open a file by name.** After you add a folder under Settings, Folders: "open keys dot py",
   "open router py in VS Code". SaySo looks only inside your saved folders, asks when two files
   match, and will not open key files (`.env`, keys, certificates) or files that would run.

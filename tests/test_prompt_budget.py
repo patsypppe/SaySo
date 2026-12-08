@@ -12,7 +12,7 @@ from tests.fakes import FakeBackend, ScriptedModel, say
 from tests.rig import NOTES, make_rig
 from tests.fakes import RecordingProvider
 
-BUDGET_CHARS = 6_200  # was 6,000 before the mail rule
+BUDGET_CHARS = 6_300  # was 6,000 before the mail rule and 6,200 before the scroll amount
 
 
 def test_system_text_and_tools_fit_the_budget() -> None:

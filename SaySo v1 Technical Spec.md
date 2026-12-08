@@ -220,6 +220,11 @@ These never prompt the owner. Each MUST have a test. A model prompt is never a s
 **Text insertion**
 
 - The focused element must be a verified editable field or area. If unknown, do not type.
+  Changed on 2026-12-07: for an app on the owner's page-typing list (`typing_apps`; Word and Pages by
+  default, set per app in Settings → Apps), a focused page area (a split group, scroll area or group
+  that Word reports for its page) is accepted too. Never a button, menu, list or other control, never
+  a password or terminal field, and never when no element has the cursor. The result is then
+  unconfirmed unless the text can be read back.
 - Type as keystrokes into the field that has the cursor, once (changed on 2026-12-03: web-based apps accept an Accessibility insert and ignore it). Never replace the whole value.
 - Replace line breaks, including Unicode line separators, with spaces. Remove other control characters. Limit to 2,000 characters. Pressing Return is a separate `press_keys` call.
 - Never retry an unconfirmed insert.

@@ -263,3 +263,25 @@ def test_speak_results_can_be_switched_on_and_off() -> None:
     on = _set(Config(), {"key": "speak_results", "value": True})
     assert on.speak_results is True
     assert _set(on, {"key": "speak_results", "value": False}) == replace(on, speak_results=False)
+
+
+def test_page_typing_can_be_switched_on_and_off_for_an_app() -> None:
+    on = apply(Config(typing_apps=()), {"type": "typing_app", "bundle_id": "com.x.Doc", "allowed": True})
+    assert on.typing_apps == ("com.x.Doc",)
+    again = apply(on, {"type": "typing_app", "bundle_id": "com.x.Doc", "allowed": True})
+    assert again.typing_apps == ("com.x.Doc",)  # never listed twice
+    assert apply(again, {"type": "typing_app", "bundle_id": "com.x.Doc", "allowed": False}).typing_apps == ()
+
+
+@pytest.mark.parametrize("allowed", [1, "yes", None])
+def test_page_typing_needs_a_real_yes_or_no(allowed: object) -> None:
+    with pytest.raises(SettingsError):
+        apply(Config(), {"type": "typing_app", "bundle_id": "com.x.Doc", "allowed": allowed})
+
+
+def test_the_app_list_says_which_apps_type_on_the_page(tmp_path: Path) -> None:
+    made, _, _ = service(tmp_path)
+    made.handle(json.dumps({"type": "typing_app", "bundle_id": NOTES.bundle_id, "allowed": True}))
+    apps = {app["bundle_id"]: app for app in made.state()["apps"]}
+    assert apps[NOTES.bundle_id]["page"] is True
+    assert apps[TERMINAL.bundle_id]["page"] is False

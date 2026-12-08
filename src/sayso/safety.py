@@ -10,7 +10,10 @@ from urllib.parse import urlsplit
 
 from sayso.models import AppInfo, FocusedField
 
-BROWSER_IDS = ("com.apple.Safari", "com.google.Chrome")
+BROWSER_IDS = (
+    "com.apple.Safari", "com.google.Chrome", "ai.perplexity.comet", "company.thebrowser.Browser",
+    "com.brave.Browser", "com.microsoft.edgemac", "org.mozilla.firefox", "com.vivaldi.Vivaldi",
+)  # fmt: skip
 # Not airtight: other apps can also run commands.
 TERMINAL_IDS = frozenset(
     {
@@ -42,6 +45,8 @@ PROTECTED_IDS = frozenset(
 SYSTEM_PREFIX = "/System/Library/"
 LOCAL_HOSTS = ("localhost", "127.0.0.1")
 TEXT_ROLES = ("AXTextField", "AXTextArea", "AXComboBox")
+# What a document page shows up as in Word (a split group) and similar apps. Never a control.
+PAGE_ROLES = ("AXSplitGroup", "AXScrollArea", "AXGroup", "AXLayoutArea", "AXWebArea", "AXUnknown")
 SECURE_SUBROLE = "AXSecureTextField"
 MAX_TYPED_CHARS = 2000
 LINE_BREAKS = ("\r\n", "\n", "\r", "\x0b", "\x0c", "\x85", "\u2028", "\u2029", "\t")
@@ -73,13 +78,20 @@ def typing_block_reason(
     return keys_block_reason(front, intended_id)
 
 
-def field_block_reason(field: FocusedField | None) -> str | None:
+def field_block_reason(field: FocusedField | None, *, page_ok: bool = False) -> str | None:
+    """Why typing into the focused element is refused, or None.
+
+    `page_ok` is for apps the owner lists (Word, Pages): their page is a plain area to macOS,
+    so such an area is accepted, but never a button, menu or list.
+    """
     if field is None:
         return "No text field has the cursor."
     if field.subrole == SECURE_SUBROLE:
         return "SaySo does not type into password fields."
     if is_terminal_field(field):
         return "SaySo does not type into terminals."
+    if page_ok and field.role in PAGE_ROLES:
+        return None
     if field.role not in TEXT_ROLES or not field.settable:
         return "The cursor is not in a text field SaySo can type into."
     return None
@@ -178,6 +190,17 @@ KEY_FILE_PATTERNS = (
     ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", "*.kdbx",
     "*.keychain*", ".netrc", ".npmrc", ".pypirc", "credentials*", "secrets.*",
 )  # fmt: skip
+# Apps SaySo never drives by menu or click: a terminal, or an app that runs the script it holds.
+CODE_RUNNER_IDS = TERMINAL_IDS | {
+    "com.apple.ScriptEditor2",
+    "com.apple.PythonLauncher",
+    "org.python.PythonLauncher",
+    "com.apple.JarLauncher",
+}
+# Apps whose page can never be typed into without a text field: typed letters would be shortcuts.
+NO_PAGE_TYPING_IDS = (
+    frozenset(BROWSER_IDS) | CODE_RUNNER_IDS | {"com.apple.shortcuts", "com.apple.Automator"}
+)
 # Apps that run what they are given. A file is never opened in one of these.
 RUNNER_IDS = TERMINAL_IDS | {
     "com.apple.ScriptEditor2",

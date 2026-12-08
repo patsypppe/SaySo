@@ -35,6 +35,17 @@ class ActionName(StrEnum):
     SAVE = "save"
     COMPOSE_MAIL = "compose_mail"
     FILL_FIELD = "fill_field"
+    COPY = "copy"
+    CUT = "cut"
+    PASTE = "paste"
+    SELECT_ALL = "select_all"
+    FIND = "find"
+    RELOAD = "reload"
+    ZOOM_IN = "zoom_in"
+    ZOOM_OUT = "zoom_out"
+    CLOSE_WINDOW = "close_window"
+    NEW_WINDOW = "new_window"
+    NEW_LINE = "new_line"
 
 
 def _check_status(status: object, allowed: object) -> None:

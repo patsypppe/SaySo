@@ -71,12 +71,22 @@ def merge_apps(installed: Sequence[AppInfo], running: Sequence[AppInfo]) -> tupl
     return tuple(merged)
 
 
+# Apps people name aloud, looked up by identifier wherever they are kept (see apps_mac.py).
+WELL_KNOWN_IDS: tuple[str, ...] = (
+    "com.microsoft.VSCode", "com.microsoft.Word", "com.microsoft.Excel",
+    "com.microsoft.Powerpoint", "com.microsoft.Outlook", "com.apple.iWork.Pages",
+    "com.apple.iWork.Numbers", "com.apple.iWork.Keynote",
+)  # fmt: skip
+# "word" means "Microsoft Word": the company name is rarely said.
+VENDOR_PREFIXES = ("microsoft", "google", "adobe", "apple")
+
 # What people say for apps whose names are long. The owner's own aliases and exact names win.
 BUILT_IN_ALIASES: Mapping[str, str] = {
     "vs code": "Visual Studio Code",
     "vscode": "Visual Studio Code",
     "visual studio": "Visual Studio Code",
     "chat gpt": "ChatGPT",
+    "code": "Visual Studio Code",
 }
 
 
@@ -99,6 +109,10 @@ def find_apps(spoken: str, apps: Sequence[AppInfo], aliases: Mapping[str, str]) 
     wanted.discard("")
     if (found := _matching(wanted, apps)) or len(wanted) > 1:
         return found
+    spoken_name = normalize_name(spoken)
+    for vendor in VENDOR_PREFIXES:
+        if found := _matching({f"{vendor} {spoken_name}"}, apps):
+            return found
     built_in = BUILT_IN_ALIASES.get(normalize_name(spoken))
     return _matching({normalize_name(built_in)}, apps) if built_in else ()
 

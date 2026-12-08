@@ -1,5 +1,6 @@
 """Wording the rules router does not know goes to the agent."""
 
+import json
 import threading
 from pathlib import Path
 
@@ -123,3 +124,22 @@ def test_words_typed_text_and_screen_content_never_reach_the_log(tmp_path: Path)
     )
     rig = run(tmp_path, f"please write {SENTINEL} for me", model)
     assert SENTINEL not in rig.log_path.read_text(encoding="utf-8")
+
+
+def test_a_failed_run_logs_why_in_a_short_code_never_in_words(tmp_path: Path) -> None:
+    rig = run(tmp_path, "email someone", ScriptedModel(reply(done("I can't do that.", False))))
+    done_event = next(e for e in rig.events() if e["event"] == "agent_done")
+    assert done_event["status"] == "failed" and done_event["reason"] == "gave_up"
+    assert "someone" not in json.dumps(rig.events())
+
+
+def test_a_good_run_logs_no_reason(tmp_path: Path) -> None:
+    rig = run(tmp_path, "start me a fresh note", ScriptedModel(reply(call("press_keys", keys="cmd+n"), done("Made a note."))))
+    assert "reason" not in next(e for e in rig.events() if e["event"] == "agent_done")
+
+
+def test_each_assistant_step_logs_its_result_as_a_short_code(tmp_path: Path) -> None:
+    model = ScriptedModel(reply(call("press_keys", keys="cmd+n"), done("Made a note.")))
+    rig = run(tmp_path, "start me a fresh note", model)
+    results = [e for e in rig.events() if e["event"] == "action_result" and e.get("action") == "press_keys"]
+    assert [e["status"] for e in results] == ["ok"]

@@ -68,3 +68,26 @@ cannot answer these. Mark each item and note anything odd.
 - [ ] Say "to <your address>": the address is typed and the recipient is confirmed.
 - [ ] A long command that gets lost stops by itself ("I can't find that on the screen").
 
+
+
+## Typing in Word
+
+1. Open Word with a blank document and click on the page.
+2. Say "type hello there". The words appear on the page. The result may say it could not confirm them.
+3. Click a button in the ribbon (so it has focus) and say "type hello". Nothing is typed.
+4. Settings → Apps → Word → "Types on the page" off, then repeat step 2. It is refused again.
+
+## Scrolling and one-key commands
+
+1. In a long web page say "scroll all the way down", then "scroll up a little", "page down", "keep scrolling". Each scrolls once; none ends in "model failed".
+2. In Notes say "undo that three times", then "redo". Three undos, one redo.
+3. In Chrome say "reload", "close window" (closes the tab's window), "go to youtube". In Notes say "reload": nothing happens.
+4. Say "look up cheap flights": a search opens. Say "type hello and enter" in a chat box: it types and sends only because you said so.
+
+## Things that must be refused or held
+
+1. In a chat box say "in the chat type hello". It types and says "Typed, not sent". Say "send it": it sends.
+2. In Terminal or Script Editor ask the assistant to click or choose a menu: refused.
+3. Say "no type what is two plus two": the words are typed, not answered.
+4. Hand-break one value in the config file (for example a negative scroll amount): the app starts, the other settings stay, and a warning names the bad one.
+5. Switch the model off (wrong address) and say something the router does not know: it retries once, then says it could not reach the model.

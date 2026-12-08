@@ -35,7 +35,6 @@ from sayso.brain.router import RouteContext, route
 from sayso.brain.thing import Thing, thing_from, thing_line
 from sayso.brain.tools import TOOLS
 from sayso.clock import SystemClock
-from sayso.clock import SystemClock
 from sayso.models import Action, ActionName, AppInfo, Choice, RouteResult, ScreenElement
 from sayso.safety import TERMINAL_IDS
 from sayso.storage.config import Config
@@ -47,7 +46,6 @@ from sayso.voice.heard import Heard
 NOT_SUPPORTED = "Not supported yet. Only the fixed commands work so far."
 NOTICE_ACTION_ERROR = "Something went wrong while doing that."
 NOTHING_RAN = "Stopped. Nothing had run yet."
-NOTHING_DONE = "OK, nothing done."
 NOTHING_DONE = "OK, nothing done."
 GONE = "That is no longer there, so nothing was done."
 WORDS_NOT_SAVED = "(words not saved)"
@@ -475,12 +473,18 @@ class CommandRunner:
             self.log.log(request_id, "action_start", action=known, duration_ms=since_release_ms())
             return starting(step)
 
+        def end_step(tool: str, ok: bool, stopped: bool) -> None:
+            known = tool if tool in TOOL_NAMES else "unknown"
+            status = "ok" if ok else "held" if stopped else "refused"
+            self.log.log(request_id, "action_result", action=known, status=status)
+
         outcome = self.agent.run(
             heard,
             actions,
             token,
             thinking=thinking,
             starting=begin_step,
+            stepped=end_step,
             earlier="" if self.memory is None else self.memory.summary(),
             folders=tuple(folder.name for folder in self.executor.config.folders),
             notes=speech_notes(speech, taught),
@@ -494,12 +498,16 @@ class CommandRunner:
             "agent_done",
             status="ok" if outcome.ok else "failed",
             duration_ms=since_release_ms(),
+            **({"reason": outcome.reason} if outcome.reason else {}),
         )
         asking = outcome.message.endswith("?") or bool(outcome.choices)
         asked = outcome.message if not outcome.ok and asking else ""
+        held = outcome.reason == "held"  # typed, and only the send waited: "send it" follows
+        typed = "type_text" in names
+        where = actions.front.bundle_id if typed and actions.front else ""
         self._remember(
-            heard, context, did, ok=outcome.ok, asked=asked, typed="type_text" in names,
-            thing=thing_line(thing),
+            heard, context, did, ok=outcome.ok or held, asked=asked, typed=typed,
+            thing=thing_line(thing), app_id=where,
         )
         result = "ok" if outcome.ok else "asked" if asked else "failed"
         trace = replace(trace, did=tuple(names), result=result, asked=asked)
@@ -514,7 +522,10 @@ class CommandRunner:
 
 # Actions after which "send it" makes sense.
 TYPING = frozenset(
-    str(name) for name in (ActionName.TYPE_TEXT, ActionName.COMPOSE_MAIL, ActionName.FILL_FIELD)
+    str(name)
+    for name in (
+        ActionName.TYPE_TEXT, ActionName.COMPOSE_MAIL, ActionName.FILL_FIELD, ActionName.PASTE,
+    )
 )
 NAMED = frozenset({ActionName.OPEN_APP, ActionName.SWITCH_APP, ActionName.OPEN_FILE, ActionName.OPEN_FOLDER})
 

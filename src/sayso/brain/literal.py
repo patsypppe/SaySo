@@ -17,6 +17,7 @@ LEADS: tuple[str, ...] = tuple(
             "ok", "okay", "so", "now", "and", "then", "also", "um", "uh", "hey", "alright",
             "right", "well", "just", "please", "can you", "could you", "would you", "will you",
             "i want you to", "i'd like you to", "let's", "go ahead and", "sayso",
+            "no", "nope", "actually", "i meant", "i mean", "i said", "sorry", "oh",
         ),
         key=len,
         reverse=True,
@@ -28,14 +29,14 @@ NOT_LEADS = frozenset(
     "i you we they he she it what which the a an this that font file blood data input change "
     "select set any each every my your".split()
 )
-# Words that ask for something to be sent. Only the words outside the dictation count.
+# Words that ask for something to be sent. They count only as the verb that starts the
+# request, or after "and" / "then" / a pause: never inside the words to be written.
 SEND_WORDS: tuple[str, ...] = (
     "send", "submit", "ask", "tell", "message", "reply", "post", "search", "google", "look up",
-    "enter", "return",
 )  # fmt: skip
 
-# Without dictation, these also ask for Return ("find cats", "go to ...").
-EXTRA_SEND_WORDS: tuple[str, ...] = ("go", "find")
+# As the first word only ("find cats", "go to youtube dot com" end with Return).
+LEADING_SEND_WORDS: tuple[str, ...] = ("go", "find")
 
 _LEAD = "|".join(re.escape(word) for word in LEADS)
 _LEADS = rf"(?:(?:{_LEAD})\b[\s,]*){{0,3}}"
@@ -44,9 +45,22 @@ _FLAGS = re.IGNORECASE | re.DOTALL
 _DIRECT = re.compile(rf"^\s*{_LEADS}{_VERB}", _FLAGS)
 _MISHEARD = re.compile(r"^\s*(?P<word>[A-Za-z']+)\s+(?P<verb>Type)\b\s*[,:]?\s+(?P<rest>.+)$", re.DOTALL)
 _MIDWAY = re.compile(r"(?:\band then|\band|\bthen|,)\s+(?P<verb>type)\b\s*[,:]?\s+(?P<rest>.+)$", _FLAGS)
+# "in the chat type ...", "in Slack type ...": a named place first. The words stay exact; the
+# assistant puts the cursor there. Only known kinds of place, so "in this file the type of ..."
+# is left alone.
+_PLACES = (
+    "chat|box|field|bar|window|message|messages|document|doc|page|editor|app|note|notes|input|"
+    "prompt|thread|reply|comment|email|mail|draft|slack|discord|claude|chatgpt|gemini|whatsapp|"
+    "word|pages|textedit|vs code|vscode|chrome|safari|terminal"
+)
+_PLACE_FIRST = re.compile(
+    rf"^\s*{_LEADS}(?:in|into|on|inside)\s+(?:(?:the|my|a)\s+)?(?:[\w'.-]+\s+){{0,3}}"
+    rf"(?:{_PLACES})\b[,:]?\s+(?P<verb>type)\b\s*[,:]?\s+(?P<rest>.+)$",
+    _FLAGS,
+)
 _COMPOSE = re.compile(rf"^\s*{_LEADS}(?:compose|draft)\b", re.IGNORECASE)
 _SEARCH = re.compile(
-    rf"^\s*{_LEADS}search\s+google\s+for\s*[,:]?\s+(?P<rest>.+)$", _FLAGS
+    rf"^\s*{_LEADS}(?:search\s+google\s+for|look\s+up)\s*[,:]?\s+(?P<rest>.+)$", _FLAGS
 )
 
 # A closing "send" counts only after "and", "then" or a pause written as punctuation, so
@@ -54,7 +68,7 @@ _SEARCH = re.compile(
 THEN_SEND = (
     r"(?:\b(?:and then|and|then)|(?<=\w)[.,;!?]) +(?:please )?"
     r"(?:(?:send|submit)(?: it| that| this| the (?:message|chat))?"
-    r"|(?:press|hit|click) (?:the )?(?:enter|return|send)(?: button| key)?)"
+    r"|(?:press|hit|click) (?:the )?(?:enter|return|send)(?: button| key)?|enter(?: it)?)"
     r"(?: (?:to|in|on) (?:claude|chatgpt|the chat))?[\s.!?]*$"
 )
 _NEW_MESSAGE = re.compile(r"^(?:out )?(?:(?:a|the) )?new (?:message|chat|conversation)\b", re.IGNORECASE)
@@ -119,6 +133,8 @@ def find_dictation(text: str) -> Dictation | None:
     miss = _MISHEARD.match(text)
     if miss and miss["word"].casefold() not in NOT_LEADS:
         return _split(miss["rest"], whole=True, before="")
+    if found := _PLACE_FIRST.match(text):
+        return _split(found["rest"], whole=False, before=text[: found.start("verb")])
     if found := _MIDWAY.search(text):
         return _split(found["rest"], whole=False, before=text[: found.start()])
     return None
@@ -150,11 +166,23 @@ def unsure_in(dictated: str | None, unsure_words: tuple[str, ...]) -> bool:
     return any(word in typed for item in unsure_words for word in plain(item).split())
 
 
+_AFTER_LEADS = re.compile(rf"^\s*{_LEADS}", re.IGNORECASE)
+_SEND_VERBS = "|".join(re.escape(word) for word in SEND_WORDS)
+_LEADING = "|".join(re.escape(word) for word in LEADING_SEND_WORDS)
+_ASKS_TO_SEND = re.compile(
+    rf"^(?:(?:{_SEND_VERBS}|{_LEADING})\b"
+    rf"|.*?(?:\b(?:and then|and|then)\s+|[,.;]\s*)(?:please\s+)?(?:{_SEND_VERBS})\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 def may_send(text: str) -> bool:
-    """Did the owner ask to send? Words inside a dictation never count."""
+    """Did the owner ask to send? Words inside the text to be written never count."""
     found = find_dictation(text)
     if found is not None and found.send:
         return True
     outside = plain(text if found is None else found.before)
-    words = SEND_WORDS if found is not None else (*SEND_WORDS, *EXTRA_SEND_WORDS)
-    return any(re.search(rf"\b{re.escape(word)}\b", outside) for word in words)
+    outside = _AFTER_LEADS.sub("", outside)
+    if found is None and _SEND_CLAUSE.search(text):
+        return True  # "write hi in the chat and send it"
+    return _ASKS_TO_SEND.match(outside) is not None

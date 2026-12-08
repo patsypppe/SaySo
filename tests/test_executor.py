@@ -293,7 +293,7 @@ def test_describe_names_the_app() -> None:
         "Opened Google Chrome."
     )
     assert describe(action(ActionName.NEW_TAB, CHROME), ActionResult("sent_unconfirmed")) == (
-        "Sent: new tab in Google Chrome."
+        "Pressed: new tab in Google Chrome."
     )
     failed = ActionResult("failed", "Notes is not running.")
     assert describe(action(ActionName.QUIT_APP, NOTES), failed) == "Notes is not running."

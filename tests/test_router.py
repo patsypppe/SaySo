@@ -176,7 +176,6 @@ def test_ninth_tab_and_higher_is_no_match(text: str) -> None:
         "type",
         "search google for",
         "typewriter",
-        "close window",
         "quit window",
         "new tab now",
         "scroll",

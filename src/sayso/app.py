@@ -12,7 +12,8 @@ from sayso.action_thread import ActionThread
 from sayso.actions.backend_mac import MacBackend
 from sayso.actions.executor import Executor
 from sayso.brain.agent import Agent
-from sayso.brain.apps import AppCache, merge_apps
+from sayso.brain.apps import AppCache, merge_apps, scan_apps
+from sayso.brain.apps_mac import well_known_apps
 from sayso.brain.router import RouteContext
 from sayso.clock import SystemClock
 from sayso.command import context_from
@@ -144,7 +145,7 @@ def run() -> int:
     meter = UsageMeter(default_usage_path())
     lessons = LessonStore(default_lessons_path())
     ui = MainThreadUi(Overlay(config), TokenChip(), lambda: config.current.token_display)
-    apps = AppCache()
+    apps = AppCache(lambda: merge_apps(scan_apps(), well_known_apps()))
     apps.start_refreshing(APP_REFRESH_S)
     app_names = sorted(app.name for app in apps.apps)
     backend = MacBackend()

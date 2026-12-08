@@ -5,17 +5,19 @@ front app is remembered and rechecked before keys, menus, clicks and typing.
 """
 
 import json
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from sayso.actions.backend_base import ActionBackend, BackendError
 from sayso.actions.executor import CancelToken, Executor
-from sayso.actions.keys import Shortcut, parse_keys
+from sayso.actions.keys import SEND_KEYS, Shortcut, parse_keys
 from sayso.actions.turn_rules import TurnRules
 from sayso.brain.apps import find_apps, normalize_name
 from sayso.brain.file_route import ADD_A_FOLDER
 from sayso.brain.files import FileSearch
 from sayso.brain.fuzzy import pick, rank
+from sayso.brain.scrolling import AMOUNTS
 from sayso.brain.mail import is_address
 from sayso.brain.literal import plain
 from sayso.models import Action, ActionName, AppInfo, ScreenElement
@@ -27,6 +29,7 @@ from sayso.policy import (
     menu_path_refusal,
 )
 from sayso.safety import (
+    CODE_RUNNER_IDS,
     TERMINAL_IDS,
     menu_block_reason,
     press_block_reason,
@@ -38,8 +41,19 @@ MAX_RESULT_CHARS = 5000
 _SEND_MODIFIERS = frozenset({"command", "control"})
 
 
+_SEND_LABEL = re.compile(r"^(?:send|submit|post)\b", re.IGNORECASE)
+_RECIPIENT_LABEL = re.compile(r"^(?:to|cc|bcc)\b|recipient", re.IGNORECASE)
+
+
 def _is_send(shortcut: Shortcut) -> bool:
-    return shortcut.key == "return" and set(shortcut.modifiers) <= _SEND_MODIFIERS
+    """Return (alone, or with Command or Control) and every app's own send key."""
+    if shortcut.key == "return" and set(shortcut.modifiers) <= _SEND_MODIFIERS:
+        return True
+    return (shortcut.key, frozenset(shortcut.modifiers)) in SEND_KEYS
+
+
+def _is_send_label(label: str) -> bool:
+    return _SEND_LABEL.match(label.strip()) is not None
 
 
 @dataclass(frozen=True)
@@ -249,16 +263,10 @@ class AgentActions:
         shortcut = parse_keys(str(_argument(args, "keys", str)))
         if shortcut is None:
             raise _Refused("Use one key with modifiers, such as cmd+shift+p or return.")
-        confirms_recipient = is_address(self._last_typed.strip())  # Return commits a recipient
-        if (
-            self._typed
-            and _is_send(shortcut)
-            and not confirms_recipient
-            and (held := self._rules.refusal_to_send())
-        ):
-            raise _Refused(held, stop=True)
         self._need_control()
         front = self._allowed(self._front_app())
+        if _is_send(shortcut):
+            self._hold_a_send(recipient=self._committing_a_recipient(front))
         refused = key_refusal(front, shortcut.key, shortcut.modifiers, self._executor.config)
         if refused:
             raise _Refused(refused)
@@ -275,7 +283,19 @@ class AgentActions:
             raise _Refused(refused)
         self._claim()
         self._backend.press(shortcut)
-        return "Pressed. Look at the screen if the result matters."
+        return "Pressed. Call finish unless you must check the result."
+
+    def _committing_a_recipient(self, front: AppInfo) -> bool:
+        """Return after an address commits it only in a To, Cc or Bcc box, never sends."""
+        if not is_address(self._last_typed.strip()):
+            return False
+        field = self._backend.focused_field(front)
+        return field is not None and _RECIPIENT_LABEL.search(field.label.strip()) is not None
+
+    def _hold_a_send(self, *, recipient: bool = False) -> None:
+        """One guard for every way of sending: keys, buttons and menu items."""
+        if self._typed and not recipient and (held := self._rules.refusal_to_send()):
+            raise _Refused(held, stop=True)
 
     def _type_text(self, args: object) -> str:
         text = str(_argument(args, "text", str))
@@ -315,10 +335,14 @@ class AgentActions:
         config = self._executor.config
         if refused := menu_block_reason(front, path) or menu_path_refusal(front, path, config):
             raise _Refused(refused)
+        if front.bundle_id in CODE_RUNNER_IDS:
+            raise _Refused(f"SaySo does not use menus in {front.name}.")
+        if _is_send_label(path[-1]):
+            self._hold_a_send()
         self._front_app()
         self._claim()
         self._backend.choose_menu(front, path)
-        return "Chosen. Look at the screen if the result matters."
+        return "Chosen. Call finish unless you must check the result."
 
     def _read_screen(self, args: object) -> str:
         if not self._executor.config.screen_reading:
@@ -346,16 +370,25 @@ class AgentActions:
         element = self._elements[number - 1]
         if refused := click_refusal(front, element.label, self._executor.config):
             raise _Refused(refused)
+        if front.bundle_id in CODE_RUNNER_IDS:
+            raise _Refused(f"SaySo does not click in {front.name}.")
+        if _is_send_label(element.label):
+            self._hold_a_send()
         self._claim()
         self._backend.press_element(element.handle)
-        return "Clicked. Read the screen again before using another id."
+        return "Clicked. Ids are stale now: call finish, or read the screen again."
 
     def _scroll(self, args: object) -> str:
         direction = str(_argument(args, "direction", str))
         if direction not in ("up", "down"):
             raise _Refused("'direction' must be up or down.")
-        self._execute(ActionName.SCROLL, {"direction": direction})
-        return "Scrolled."
+        amount = args.get("amount", "page") if isinstance(args, dict) else "page"
+        if amount not in AMOUNTS:
+            raise _Refused("'amount' must be little, page or edge.")
+        self._execute(ActionName.SCROLL, {"direction": direction, "amount": amount})
+        if amount == "edge":
+            return "Scrolled as far as it goes, up to a limit. Do not scroll again."
+        return "Scrolled. Call finish unless you must check how far."
 
     def _open_url(self, args: object) -> str:
         url = str(_argument(args, "url", str))
@@ -366,7 +399,7 @@ class AgentActions:
         browser, front = self._backend.default_browser(), self._backend.front_app()
         if browser and front and front.bundle_id == browser.bundle_id:
             self._intended, self._may_switch = front, False  # SaySo brought it forward
-        return "Opened in the default browser. Read the screen to check."
+        return "Opened in the default browser. Call finish unless you must check the page."
 
     def _chosen_app(self, args: dict[str, object]) -> AppInfo | None:
         """The app named in the arguments, if one was; "" means the usual one."""

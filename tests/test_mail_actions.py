@@ -100,7 +100,7 @@ def test_fill_field_focuses_the_labelled_field_then_types() -> None:
         screen=screen(("AXTextField", "Subject"), ("AXTextArea", "Message Body")),
     )
     assert run(fill("subject", "test mail"), backend).status == "verified"
-    assert [name for name, _ in backend.calls] == ["press_element", "insert_text"]
+    assert [name for name, _ in backend.calls] == ["press_element", "press", "insert_text"]
     assert backend.calls_to("press_element") == ["Subject"] and backend.calls_to("insert_text") == ["test mail"]
 
 

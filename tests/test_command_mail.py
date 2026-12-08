@@ -48,7 +48,7 @@ def test_a_field_phrase_fills_it_with_no_assistant(tmp_path: Path) -> None:
     assert backend.calls_to("insert_text") == ["test mail"]
     assert "Filled in the subject. Not sent." in shown(rig)
     say(rig, "send it")
-    assert len(backend.calls_to("press")) == 1
+    assert len(backend.calls_to("press")) == 2  # select-all in the field, then the send key
 
 
 def test_failed_mail_words_are_not_kept_in_history(tmp_path: Path) -> None:

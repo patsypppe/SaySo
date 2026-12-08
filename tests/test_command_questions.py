@@ -107,7 +107,7 @@ def finish(message: str, choices: list[str], ok: bool = False) -> dict[str, obje
 def test_the_assistants_choices_are_shown_and_only_the_pick_goes_back(tmp_path: Path) -> None:
     model = ScriptedModel(
         finish("Send which draft?", ["Mail draft\x00", "x" * 200, "Chat draft", "A fourth"]),
-        finish("Sent it.", [], ok=True),
+        reply(call("press_keys", keys="cmd+n"), call("finish", message="Sent it.", ok=True, choices=[])),
     )
     desk = Desk(tmp_path, Agent(model, Config()))
     asked = desk.say("send the draft")
@@ -129,7 +129,9 @@ def test_choices_that_are_not_a_list_of_words_are_ignored(tmp_path: Path, choice
 
 
 def test_a_finished_task_never_leaves_a_question_behind(tmp_path: Path) -> None:
-    model = ScriptedModel(finish("Done.", ["One", "Two"], ok=True))
+    model = ScriptedModel(
+        reply(call("press_keys", keys="cmd+n"), call("finish", message="Done.", ok=True, choices=["One", "Two"]))
+    )
     desk = Desk(tmp_path, Agent(model, Config()))
     assert desk.say("do the thing").text == "Done."
     assert desk.runner.questions is not None and desk.runner.questions.take() is None

@@ -33,6 +33,7 @@ from sayso.actions.backend_base import BackendError, FileFacts
 from sayso.actions.keys import KEY_CODES, MODIFIER_FLAGS, Shortcut, text_chunks
 from sayso.actions.visibility import ScreenWindow, in_view
 from sayso.models import AppInfo, FocusedField, FrontDetails, Screen
+from sayso.safety import TEXT_ROLES
 from sayso.voice.hotkey import OWN_EVENT_MARKER
 
 MAIN_THREAD_TIMEOUT_S = 1.0
@@ -385,7 +386,9 @@ class MacBackend:
         if _attribute(field.handle, "AXFocused") is not True:
             raise BackendError("the cursor is not in the text field")
         before = _attribute(field.handle, "AXValue")
-        for chunk in text_chunks(text):
+        for number, chunk in enumerate(text_chunks(text)):
+            if number and _attribute(field.handle, "AXFocused") is False:
+                raise BackendError("the cursor left the text field")  # never spill into another
             self._type_chunk(chunk)
         if before is None:
             return False
@@ -447,7 +450,7 @@ class MacBackend:
             raise BackendError("the menu item is not available")
         self.press_element(item)
 
-    def read_screen(self, app: AppInfo) -> Screen:
+    def read_screen(self, app: AppInfo, *, fields_only: bool = False) -> Screen:
         root = self._app_root(app)
         if _attribute(root, "AXFocusedUIElement") is None:
             running = _on_main(lambda: _running(app.bundle_id))
@@ -456,7 +459,10 @@ class MacBackend:
         window = _attribute(root, "AXFocusedWindow")
         if window is None:
             return Screen("", ())
-        elements = screen_elements(window, _attribute, deadline=_deadline(TREE_READ_LIMIT_S))
+        elements = screen_elements(
+            window, _attribute, deadline=_deadline(TREE_READ_LIMIT_S),
+            only=TEXT_ROLES if fields_only else (),
+        )
         return Screen(str(_attribute(window, "AXTitle") or ""), tuple(elements))
 
     def press_element(self, handle: object) -> None:

@@ -36,7 +36,12 @@ TOOLS: list[dict[str, Any]] = [
     _tool("choose_menu_item", "Choose an item by its list_menu path.", path=_TEXT),
     _tool("read_screen", "Read the front window: title, numbered elements."),
     _tool("click_element", "Click an element by its read_screen number.", id={"type": "integer"}),
-    _tool("scroll", "Scroll the window under the pointer.", direction={"type": "string", "enum": ["up", "down"]}),
+    _tool(
+        "scroll",
+        "Scroll the window under the pointer.",
+        direction={"type": "string", "enum": ["up", "down"]},
+        amount={"type": "string", "enum": ["little", "page", "edge"]},
+    ),
     _tool("open_url", "Open an https link.", url=_TEXT),
     _tool(
         "open_folder",

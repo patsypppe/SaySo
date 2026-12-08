@@ -104,8 +104,10 @@ class ActionBackend(Protocol):
 
     def choose_menu(self, app: AppInfo, path: tuple[str, ...]) -> None: ...
 
-    def read_screen(self, app: AppInfo) -> Screen:
-        """The front window's title and elements. Never reads secure fields."""
+    def read_screen(self, app: AppInfo, *, fields_only: bool = False) -> Screen:
+        """The front window's title and elements. Never reads secure fields.
+
+        With `fields_only`, just the text fields and areas, from a crowded window too."""
         ...
 
     def press_element(self, handle: object) -> None: ...

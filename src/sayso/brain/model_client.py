@@ -28,6 +28,8 @@ _BY_STATUS = {
     429: "The model service is busy. Try again shortly.",
 }
 SERVICE_ERROR = "The model service returned an error."
+# Worth one more try: nothing was wrong with the request itself.
+RETRYABLE = frozenset({UNREACHABLE, SERVICE_ERROR, _BY_STATUS[429]})
 
 
 class ModelError(Exception):

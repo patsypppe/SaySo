@@ -164,3 +164,48 @@ def test_an_app_really_called_vs_code_wins() -> None:
     code = AppInfo("Visual Studio Code", "com.microsoft.VSCode")
     odd = AppInfo("VS Code", "com.example.vscode")
     assert find_apps("vs code", (code, odd), {}) == (odd,)
+
+
+# --- names people actually say ---
+
+
+def _office():
+    from sayso.models import AppInfo
+
+    return (
+        AppInfo("Microsoft Word", "com.microsoft.Word"),
+        AppInfo("Microsoft Excel", "com.microsoft.Excel"),
+        AppInfo("Microsoft Outlook", "com.microsoft.Outlook"),
+        AppInfo("Microsoft PowerPoint", "com.microsoft.Powerpoint"),
+        AppInfo("Microsoft Teams", "com.microsoft.teams2"),
+        AppInfo("Comet", "ai.perplexity.comet"),
+        AppInfo("Visual Studio Code", "com.microsoft.VSCode"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("spoken", "name"),
+    [
+        ("word", "Microsoft Word"), ("Excel", "Microsoft Excel"), ("outlook", "Microsoft Outlook"),
+        ("powerpoint", "Microsoft PowerPoint"), ("teams", "Microsoft Teams"),
+        ("code", "Visual Studio Code"), ("vs code", "Visual Studio Code"),
+    ],
+)
+def test_the_company_name_is_optional(spoken: str, name: str) -> None:
+    from sayso.brain.apps import find_apps
+
+    assert [app.name for app in find_apps(spoken, _office(), {})] == [name]
+
+
+def test_an_exact_name_still_wins_over_the_company_name() -> None:
+    from sayso.brain.apps import find_apps
+    from sayso.models import AppInfo
+
+    apps = (AppInfo("Word", "com.other.word"), AppInfo("Microsoft Word", "com.microsoft.Word"))
+    assert [app.bundle_id for app in find_apps("word", apps, {})] == ["com.other.word"]
+
+
+def test_a_word_that_is_no_app_stays_unmatched() -> None:
+    from sayso.brain.apps import find_apps
+
+    assert find_apps("spreadsheet", _office(), {}) == ()

@@ -79,8 +79,14 @@ def find_menu_item(menu_bar: object, attribute: Attribute, path: tuple[str, ...]
 
 
 def screen_elements(
-    window: object, attribute: Attribute, *, deadline: Callable[[], bool]
+    window: object,
+    attribute: Attribute,
+    *,
+    deadline: Callable[[], bool],
+    only: tuple[str, ...] = (),
 ) -> list[ScreenElement]:
+    """The window's controls in reading order. With `only`, just those roles, so a crowded
+    window cannot hide a field behind its first hundred rows of text."""
     found: list[ScreenElement] = []
     stack = [window]
     visited = 0
@@ -90,7 +96,7 @@ def screen_elements(
         element = stack.pop()
         visited += 1
         role = attribute(element, "AXRole")
-        if role in USEFUL_ROLES:
+        if role in USEFUL_ROLES and (not only or role in only):
             secure = attribute(element, "AXSubrole") == SECURE_SUBROLE
             label = _text(attribute(element, "AXTitle")) or _text(
                 attribute(element, "AXDescription")

@@ -70,6 +70,17 @@ _FIXED: Mapping[ActionName, Shortcut] = MappingProxyType(
         ActionName.GO_BACK: Shortcut("[", ("command",)),
         ActionName.GO_FORWARD: Shortcut("]", ("command",)),
         ActionName.SAVE: Shortcut("s", ("command",)),
+        ActionName.COPY: Shortcut("c", ("command",)),
+        ActionName.CUT: Shortcut("x", ("command",)),
+        ActionName.PASTE: Shortcut("v", ("command",)),
+        ActionName.SELECT_ALL: Shortcut("a", ("command",)),
+        ActionName.FIND: Shortcut("f", ("command",)),
+        ActionName.RELOAD: Shortcut("r", ("command",)),
+        ActionName.ZOOM_IN: Shortcut("=", ("command",)),
+        ActionName.ZOOM_OUT: Shortcut("-", ("command",)),
+        ActionName.CLOSE_WINDOW: Shortcut("w", ("command",)),
+        ActionName.NEW_WINDOW: Shortcut("n", ("command",)),
+        ActionName.NEW_LINE: Shortcut("return", ("shift",)),  # never sends, in a chat or anywhere
     }
 )
 
@@ -84,6 +95,10 @@ _COMMAND_RETURN = Shortcut("return", ("command",))
 _SEND_KEYS: Mapping[str, Shortcut] = MappingProxyType(
     {"com.apple.mail": Shortcut("d", ("command", "shift")), "com.microsoft.Outlook": _COMMAND_RETURN}
 )
+
+
+# Every app's own send key, as (key, modifiers), so a key press can be told from a send.
+SEND_KEYS = frozenset((s.key, frozenset(s.modifiers)) for s in _SEND_KEYS.values())
 
 
 def send_shortcut(bundle_id: str, title: str) -> Shortcut:

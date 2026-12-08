@@ -130,11 +130,16 @@
         const blockedByCode = app.script && state.settings.block_code_run;
         const detail = app.terminal ? "Terminal: SaySo never types or presses keys here"
           : blockedByCode ? "Off while running code is blocked" : null;
-        return row(app.name, detail,
-          toggle(`app-${app.bundle_id}`, app.allowed && !app.terminal && !blockedByCode,
-            `Let SaySo use ${app.name}`,
-            (allowed) => send({ type: "app", bundle_id: app.bundle_id, allowed }),
-            app.terminal || blockedByCode));
+        const use = toggle(`app-${app.bundle_id}`, app.allowed && !app.terminal && !blockedByCode,
+          `Let SaySo use ${app.name}`,
+          (allowed) => send({ type: "app", bundle_id: app.bundle_id, allowed }),
+          app.terminal || blockedByCode);
+        const page = app.terminal ? null : button(
+          app.page ? "Types on the page" : "Type on the page",
+          () => send({ type: "typing_app", bundle_id: app.bundle_id, allowed: !app.page }),
+          app.page ? "main" : "");
+        return row(app.name, detail || (app.page ? "SaySo types on the page here, with no text field in view" : null),
+          el("div", { style: "display:flex;gap:12px;align-items:center" }, page, use));
       }));
       if (!shown.length) list.append(empty("No app has that name."));
     };

@@ -25,6 +25,17 @@ _PHRASES = {
     ActionName.GO_BACK: "go back",
     ActionName.GO_FORWARD: "go forward",
     ActionName.SAVE: "save",
+    ActionName.COPY: "copy",
+    ActionName.CUT: "cut",
+    ActionName.PASTE: "paste",
+    ActionName.SELECT_ALL: "select all",
+    ActionName.FIND: "find",
+    ActionName.RELOAD: "reload",
+    ActionName.ZOOM_IN: "zoom in",
+    ActionName.ZOOM_OUT: "zoom out",
+    ActionName.CLOSE_WINDOW: "close the window",
+    ActionName.NEW_WINDOW: "new window",
+    ActionName.NEW_LINE: "new line",
     ActionName.COMPOSE_MAIL: "open a draft",
     ActionName.FILL_FIELD: "fill in {field}",
 }
@@ -58,7 +69,7 @@ def describe(action: Action, result: ActionResult) -> str:
         return f"Done: {phrase(action)}." if wording is None else wording.format_map(action.args)
     if result.status == "sent_unconfirmed":
         extra = f" {result.reason}" if result.reason else ""
-        return f"Sent: {phrase(action)}.{extra}"
+        return f"Pressed: {phrase(action)}.{extra}"
     if result.status == "cancelled":
         return "Stopped."
     return result.reason or "That did not work."

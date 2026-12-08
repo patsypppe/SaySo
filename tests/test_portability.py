@@ -15,13 +15,16 @@ MAC_ONLY = (
     "sayso.ui.permissions_mac",
     "sayso.__main__",
     "sayso.actions.backend_mac",
+    "sayso.actions.mac_extras",
+    "sayso.actions.mac_organizer",
     "sayso.ui.settings_window",
 )
 
 BLOCKER = """
 import sys
 BLOCKED = {"objc", "AppKit", "Foundation", "Quartz", "ApplicationServices",
-           "AVFoundation", "Speech", "rumps", "PyObjCTools", "CoreFoundation", "WebKit"}
+           "AVFoundation", "Speech", "rumps", "PyObjCTools", "CoreFoundation", "WebKit",
+           "EventKit"}
 class Block:
     def find_spec(self, name, path=None, target=None):
         if name.split(".")[0] in BLOCKED:

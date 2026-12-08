@@ -90,3 +90,15 @@ def test_front_window_text_is_limited_and_cleaned() -> None:
     assert "t" * (MAX_TITLE - 3) in hints and "t" * MAX_TITLE not in hints
     assert "l" * MAX_LABEL in hints and "l" * (MAX_LABEL + 1) not in hints
     assert "s" * MAX_SELECTION in hints and "s" * (MAX_SELECTION + 1) not in hints
+
+
+def test_a_code_editor_in_front_adds_the_read_text_tip() -> None:
+    from sayso.brain.hints import EDITOR_TIP, screen_hints
+    from sayso.models import AppInfo, FrontDetails
+    from sayso.storage.config import Config
+
+    code = AppInfo("Code", "com.microsoft.VSCode")
+    notes = AppInfo("Notes", "com.apple.Notes")
+    details = FrontDetails(title="main.py")
+    assert EDITOR_TIP in screen_hints(code, details, Config())
+    assert EDITOR_TIP not in screen_hints(notes, details, Config())

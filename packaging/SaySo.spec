@@ -54,5 +54,9 @@ app = BUNDLE(
         "LSUIElement": True,
         "NSMicrophoneUsageDescription": "SaySo listens while you hold the hotkey.",
         "NSSpeechRecognitionUsageDescription": "SaySo turns your speech into text on this Mac.",
+        "NSCalendarsWriteOnlyAccessUsageDescription": "SaySo adds the events you ask for. It never reads your calendar.",
+        "NSCalendarsUsageDescription": "SaySo adds the events you ask for. It never reads your calendar.",
+        "NSRemindersFullAccessUsageDescription": "SaySo adds the reminders you ask for.",
+        "NSRemindersUsageDescription": "SaySo adds the reminders you ask for.",
     },
 )

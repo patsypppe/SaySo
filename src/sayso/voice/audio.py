@@ -36,6 +36,12 @@ def samples_of(buffer: Any) -> Any:
     return np.frombuffer(channels[0].as_buffer(frames), dtype=np.float32).copy()
 
 
+def samples_and_rate(buffer: Any) -> tuple[Any, float] | None:
+    """The first channel and its rate, for whisper. None if the buffer has no audio."""
+    samples = samples_of(buffer)
+    return None if samples is None else (samples, float(buffer.format().sampleRate()))
+
+
 def peak_of(buffer: Any) -> float:
     """The loudest sample in the first channel, 0.0 to 1.0."""
     samples = samples_of(buffer)

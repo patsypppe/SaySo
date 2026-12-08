@@ -90,9 +90,9 @@ def test_search() -> None:
 
 
 def test_type_carries_the_front_app() -> None:
-    check("type hello world", ActionName.TYPE_TEXT, {"text": "hello world", **app_args(CHROME)})
+    check("type hello world", ActionName.TYPE_TEXT, {"text": "hello world", "spoken": "1", **app_args(CHROME)})
     nowhere = replace(CONTEXT, front_app=None)
-    assert dict(one("type hi", nowhere).args) == {"text": "hi"}
+    assert dict(one("type hi", nowhere).args) == {"text": "hi", "spoken": "1"}
 
 
 def test_every_phrase_in_the_phrase_set_matches() -> None:
@@ -210,6 +210,15 @@ def test_ambiguous_app() -> None:
     result = route("open notes", context)
     assert (result.status, result.actions) == ("ambiguous", ())
     assert "notes" in result.reason.casefold()
+
+
+def test_two_apps_with_one_name_are_told_apart_by_folder_only() -> None:
+    twins = (
+        AppInfo("Notes", "a.notes", "/Applications/Notes.app"),
+        AppInfo("Notes", "b.notes", "/Users/sam/Applications/Notes.app"),
+    )
+    result = route("open notes", replace(CONTEXT, apps=twins))
+    assert [c.label for c in result.choices] == ["Notes (in Applications)", "Notes (in ~/Applications)"]
 
 
 def test_browser_choice_order() -> None:

@@ -4,21 +4,31 @@ import json
 from pathlib import Path
 
 from sayso.actions.agent_actions import MAX_RESULT_CHARS
-from sayso.brain.agent import SYSTEM, Agent
-from sayso.brain.tools import TOOLS
+from sayso.brain.agent import CODE_FILE_RULE, NO_FILE_CHANGES, SYSTEM, Agent
+from sayso.brain.code_brief import code_brief
+from sayso.brain.tools import CODE_TOOLS, TOOLS
 from sayso.models import AppInfo, FocusedField, Screen, ScreenElement
 from sayso.storage.config import Config
 from tests.fakes import FakeBackend, ScriptedModel, say
 from tests.rig import NOTES, make_rig
 from tests.fakes import RecordingProvider
 
-BUDGET_CHARS = 6_300  # was 6,000 before the mail rule and 6,200 before the scroll amount
+BUDGET_CHARS = 7_850
+CODE_BUDGET_CHARS = 12_000  # the brief plus make_item and go_to_line
+# BUDGET_CHARS was 7,150 before the Return-in-a-name-box rule, 6,950 before the events rule and checking before done, 6,850 before the file rule, 6,700 before reply drafts, 6,300 before reading text, 6,200 before the scroll amount
 
 
 def test_system_text_and_tools_fit_the_budget() -> None:
     apps = ", ".join(f"App Number {n}" for n in range(15))
-    system = SYSTEM.format(front="Notes", apps=apps, folders="SaySo, Projects")
+    system = SYSTEM.format(front="Notes", apps=apps, folders="SaySo, Projects", file_rule=NO_FILE_CHANGES)
     assert len(system) + len(json.dumps(TOOLS)) <= BUDGET_CHARS
+
+
+def test_code_mode_adds_a_bounded_brief_and_its_tools() -> None:
+    apps = ", ".join(f"App Number {n}" for n in range(15))
+    system = SYSTEM.format(front="Code", apps=apps, folders="SaySo", file_rule=CODE_FILE_RULE)
+    system += code_brief("/Users/me/Desktop/SaySo", run_blocked=True)
+    assert len(system) + len(json.dumps(CODE_TOOLS)) <= CODE_BUDGET_CHARS
 
 
 def test_only_running_apps_are_listed_but_open_app_still_finds_installed_ones(

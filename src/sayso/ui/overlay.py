@@ -14,18 +14,25 @@ from PyObjCTools import AppHelper
 
 from sayso.controller import State, UiUpdate
 from sayso.storage.config import Config
+from sayso.ui.overlay_text import Card, card
 
-WIDTH = 640.0
-MIN_HEIGHT = 104.0
+WIDTH = 600.0
+MIN_HEIGHT = 92.0
 EDGE_MARGIN = 96.0
-PADDING = 22.0
-BADGE = 48.0
+PADDING = 20.0
+BADGE = 44.0
 GAP = 16.0  # between the badge and the text
-LINE_GAP = 3.0  # between the caption and the words
-CAPTION_SIZE = 12.5
-TEXT_SIZE = 24.0
-MAX_LINES = 3
-CORNER_RADIUS = 28.0
+CAPTION_GAP = 2.0  # between the caption row and the title
+BLOCK_GAP = 8.0  # between the title, the detail and the choices
+CAPTION_SIZE = 12.0
+TITLE_SIZE = 21.0
+DETAIL_SIZE = 14.0
+CHOICE_SIZE = 16.0
+CHOICE_LINE_GAP = 5.0
+TITLE_LINES = 3  # two when a detail or choices follow
+DETAIL_LINES = 2
+MAX_CHOICES = 3
+CORNER_RADIUS = 26.0
 EDGE_RGB = (0.5, 0.5, 0.5)  # a hairline that shows on light and dark glass
 EDGE_ALPHA = 0.35
 BADGE_ALPHA = 0.20
@@ -43,6 +50,7 @@ HEARD = ("Heard", "waveform", LISTENING_COLOUR)
 WORKING = ("Working", "ellipsis", WORKING_COLOUR)
 DONE = ("Done", "checkmark", DONE_COLOUR)
 NOTICE = ("SaySo", "exclamationmark", NOTICE_COLOUR)
+ASKING = ("Choose one", "questionmark", LISTENING_COLOUR)
 PLACEHOLDER = "Say a command"
 
 
@@ -63,7 +71,7 @@ def _symbol(name: str) -> AppKit.NSImage | None:
     if image is None:
         return None
     sizing = AppKit.NSImageSymbolConfiguration.configurationWithPointSize_weight_scale_(
-        21.0, AppKit.NSFontWeightSemibold, AppKit.NSImageSymbolScaleMedium
+        19.0, AppKit.NSFontWeightSemibold, AppKit.NSImageSymbolScaleMedium
     )
     return image.imageWithSymbolConfiguration_(sizing)
 
@@ -81,50 +89,57 @@ class Overlay:
         self._has_text = False
         self._request = ""  # the words being worked on, kept in view while the assistant works
         self._height = MIN_HEIGHT
+        self._colour = LISTENING_COLOUR
         self.panel = self._make_panel()
         self._badge = self._make_badge()
         self._icon = self._make_icon()
-        self._caption = self._make_caption()
-        self._label = self._make_label()
+        self._caption = _label(CAPTION_SIZE, AppKit.NSFontWeightSemibold, secondary=True, lines=1)
+        self._meta = _label(CAPTION_SIZE, AppKit.NSFontWeightMedium, secondary=True, lines=1)
+        self._meta.setAlignment_(AppKit.NSTextAlignmentRight)
+        self._label = _label(TITLE_SIZE, AppKit.NSFontWeightMedium, lines=TITLE_LINES)
+        self._detail = _label(DETAIL_SIZE, AppKit.NSFontWeightRegular, secondary=True, lines=DETAIL_LINES)
+        self._choices = _label(CHOICE_SIZE, AppKit.NSFontWeightRegular, lines=MAX_CHOICES)
         glass = self.panel.contentView()
         self._badge.addSubview_(self._icon)
-        for view in (self._badge, self._caption, self._label):
+        for view in (self._badge, self._caption, self._meta, self._label, self._detail, self._choices):
             glass.addSubview_(view)
 
     @property
     def text(self) -> str:
+        """The title line: the main words on the card."""
         return str(self._label.stringValue())
 
     def apply(self, update: UiUpdate) -> None:
         if update.kind == "state":
             self._on_state(update.state, update.text)
         elif update.kind == "listening":
-            self._show(LISTENING, update.text or PLACEHOLDER, dim=True)
+            self._show(LISTENING, Card(update.text or PLACEHOLDER), dim=True)
         elif update.kind == "interim":
             self._request = update.text
-            self._show(LISTENING, update.text)
+            self._show(LISTENING, Card(update.text))
         elif update.kind == "heard":
             self._request = update.text
-            self._show(HEARD, update.text)  # a result or notice follows
-        elif update.kind == "notice":
-            self._show(NOTICE, update.text)
-            self._linger()
+            self._show(HEARD, Card(update.text))  # a result or notice follows
         else:
-            self._show(DONE, update.text)
+            shown = card(update.text)
+            look = ASKING if shown.choices else NOTICE if update.kind == "notice" else DONE
+            self._show(look, shown)
             self._linger()
 
     def _on_state(self, state: State, step: str) -> None:
         if state is State.EXECUTING:
-            self._show(WORKING, f"{step[:1].upper()}{step[1:]}…")
+            same = step.casefold().strip(" .") == self._request.casefold().strip(" .")
+            detail = "" if same else self._request
+            self._show(WORKING, Card(f"{step[:1].upper()}{step[1:]}…", detail=detail))
         elif state is State.THINKING:
-            self._show(WORKING, self._request or "Working…")
+            self._show(WORKING, Card(self._request or "Working…"))
         elif state is State.ROUTING:
             return
         elif state is State.LISTENING:
-            self._show(LISTENING, step or PLACEHOLDER, dim=True)
+            self._show(LISTENING, Card(step or PLACEHOLDER), dim=True)
         elif state is State.FINALIZING:
             if not self._has_text:
-                self._show(WORKING, "Working…")
+                self._show(WORKING, Card("Working…"))
         elif not self._lingering:
             self._hide_later(IDLE_HIDE_S)
 
@@ -133,17 +148,51 @@ class Overlay:
         self._hide_later(self._config.result_linger_s)
 
     def _show(
-        self, look: tuple[str, str, tuple[float, float, float]], text: str, *, dim: bool = False
+        self, look: tuple[str, str, tuple[float, float, float]], shown: Card, *, dim: bool = False
     ) -> None:
         caption, symbol, colour = look
         self._token += 1
         self._lingering = False
-        self._has_text = bool(text) and text != PLACEHOLDER and not dim
+        self._has_text = bool(shown.title) and shown.title != PLACEHOLDER and not dim
+        self._colour = colour
         self._style(caption, symbol, colour, pulsing=caption == LISTENING[0], dim=dim)
-        self._label.setStringValue_(text)
-        self._layout()
+        self._label.setStringValue_(shown.title)
+        self._label.setMaximumNumberOfLines_(
+            TITLE_LINES if not (shown.detail or shown.choices) else TITLE_LINES - 1
+        )
+        self._meta.setStringValue_(shown.meta)
+        self._detail.setStringValue_(shown.detail)
+        self._choices.setAttributedStringValue_(self._choice_list(shown.choices))
+        self._layout(shown)
         self._place()
         self.panel.orderFrontRegardless()
+
+    def _choice_list(self, choices: tuple[str, ...]) -> AppKit.NSAttributedString:
+        """"1  Claude" per line, the number in the card's colour."""
+        listed = AppKit.NSMutableAttributedString.alloc().init()
+        style = AppKit.NSMutableParagraphStyle.alloc().init()
+        style.setParagraphSpacing_(CHOICE_LINE_GAP)
+        style.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
+        number_font = AppKit.NSFont.monospacedDigitSystemFontOfSize_weight_(
+            CHOICE_SIZE, AppKit.NSFontWeightSemibold
+        )
+        label_font = AppKit.NSFont.systemFontOfSize_weight_(CHOICE_SIZE, AppKit.NSFontWeightRegular)
+        for number, choice in enumerate(choices[:MAX_CHOICES], start=1):
+            ending = "\n" if number < min(len(choices), MAX_CHOICES) else ""
+            for text, font, colour in (
+                (f"{number}   ", number_font, _colour(self._colour)),
+                (f"{choice}{ending}", label_font, AppKit.NSColor.labelColor()),
+            ):
+                part = AppKit.NSAttributedString.alloc().initWithString_attributes_(
+                    text,
+                    {
+                        AppKit.NSFontAttributeName: font,
+                        AppKit.NSForegroundColorAttributeName: colour,
+                        AppKit.NSParagraphStyleAttributeName: style,
+                    },
+                )
+                listed.appendAttributedString_(part)
+        return listed
 
     def _style(
         self, caption: str, symbol: str, colour: tuple[float, float, float], *,
@@ -178,31 +227,31 @@ class Overlay:
             self._has_text = False
             self._request = ""
 
-    def _text_height(self, width: float) -> float:
-        font = self._label.font()
-        line = math.ceil(AppKit.NSLayoutManager.alloc().init().defaultLineHeightForFont_(font))
-        wrapped = self._label.cell().cellSizeForBounds_(
-            Foundation.NSMakeRect(0, 0, width, 10_000)
-        )
-        return float(min(max(wrapped.height, line), line * MAX_LINES))
-
-    def _layout(self) -> None:
-        """Size the card to its words, then place the badge and the two lines of text."""
+    def _layout(self, shown: Card) -> None:
+        """Stack the caption row, the title, the detail and the choices; size the card to them."""
         text_x = PADDING + BADGE + GAP
         text_w = WIDTH - text_x - PADDING
         caption_h = math.ceil(self._caption.font().boundingRectForFont().size.height)
-        text_h = self._text_height(text_w)
-        content_h = caption_h + LINE_GAP + text_h
+        blocks = [(self._label, _height(self._label, text_w), CAPTION_GAP)]
+        for view, present in ((self._choices, shown.choices), (self._detail, shown.detail)):
+            view.setHidden_(not present)
+            if present:
+                blocks.append((view, _height(view, text_w), BLOCK_GAP))
+        content_h = caption_h + sum(height + gap for _, height, gap in blocks)
         self._height = max(MIN_HEIGHT, content_h + 2 * PADDING)
         self.panel.setContentSize_(Foundation.NSMakeSize(WIDTH, self._height))
         top = (self._height + content_h) / 2
-        self._badge.setFrame_(
-            Foundation.NSMakeRect(PADDING, (self._height - BADGE) / 2, BADGE, BADGE)
-        )
-        self._caption.setFrame_(Foundation.NSMakeRect(text_x, top - caption_h, text_w, caption_h))
-        self._label.setFrame_(
-            Foundation.NSMakeRect(text_x, top - caption_h - LINE_GAP - text_h, text_w, text_h)
-        )
+        meta_w = 140.0 if shown.meta else 0.0
+        self._caption.setFrame_(Foundation.NSMakeRect(text_x, top - caption_h, text_w - meta_w, caption_h))
+        self._meta.setFrame_(Foundation.NSMakeRect(WIDTH - PADDING - meta_w, top - caption_h, meta_w, caption_h))
+        y = top - caption_h
+        for view, height, gap in blocks:
+            y -= gap + height
+            view.setFrame_(Foundation.NSMakeRect(text_x, y, text_w, height))
+        # The badge sits beside the caption and title, not the middle of a long list.
+        head_h = caption_h + CAPTION_GAP + blocks[0][1]
+        badge_y = top - head_h / 2 - BADGE / 2 if len(blocks) > 1 else (self._height - BADGE) / 2
+        self._badge.setFrame_(Foundation.NSMakeRect(PADDING, badge_y, BADGE, BADGE))
 
     def _place(self) -> None:
         screen = AppKit.NSScreen.mainScreen()
@@ -263,20 +312,22 @@ class Overlay:
         icon.setImageAlignment_(AppKit.NSImageAlignCenter)
         return icon
 
-    @staticmethod
-    def _make_caption() -> AppKit.NSTextField:
-        caption = AppKit.NSTextField.labelWithString_("")
-        caption.setFont_(AppKit.NSFont.systemFontOfSize_weight_(CAPTION_SIZE, AppKit.NSFontWeightSemibold))
-        caption.setTextColor_(AppKit.NSColor.secondaryLabelColor())
-        return caption
 
-    @staticmethod
-    def _make_label() -> AppKit.NSTextField:
-        label = AppKit.NSTextField.wrappingLabelWithString_("")
-        label.setFont_(AppKit.NSFont.systemFontOfSize_weight_(TEXT_SIZE, AppKit.NSFontWeightRegular))
-        label.setTextColor_(AppKit.NSColor.labelColor())
-        label.setAlignment_(AppKit.NSTextAlignmentLeft)
-        label.setMaximumNumberOfLines_(MAX_LINES)
-        label.setLineBreakMode_(AppKit.NSLineBreakByWordWrapping)
-        label.cell().setTruncatesLastVisibleLine_(True)  # "…" after the last line, not a cut
-        return label
+def _label(size: float, weight: float, *, secondary: bool = False, lines: int) -> AppKit.NSTextField:
+    label = AppKit.NSTextField.wrappingLabelWithString_("")
+    label.setFont_(AppKit.NSFont.systemFontOfSize_weight_(size, weight))
+    label.setTextColor_(AppKit.NSColor.secondaryLabelColor() if secondary else AppKit.NSColor.labelColor())
+    label.setAlignment_(AppKit.NSTextAlignmentLeft)
+    label.setMaximumNumberOfLines_(lines)
+    label.setLineBreakMode_(AppKit.NSLineBreakByWordWrapping)
+    label.cell().setTruncatesLastVisibleLine_(True)  # "…" after the last line, not a cut
+    return label
+
+
+def _height(label: AppKit.NSTextField, width: float) -> float:
+    """The wrapped height, at least one line and at most the label's line limit."""
+    font = label.font()
+    line = math.ceil(AppKit.NSLayoutManager.alloc().init().defaultLineHeightForFont_(font))
+    wrapped = label.cell().cellSizeForBounds_(Foundation.NSMakeRect(0, 0, width, 10_000))
+    limit = label.maximumNumberOfLines() or 1
+    return float(min(max(wrapped.height, line), (line + CHOICE_LINE_GAP) * limit))

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from sayso.actions.keys import Shortcut
-from sayso.models import AppInfo, FocusedField, FrontDetails, Screen
+from sayso.models import AppInfo, FocusedField, FrontDetails, Pane, Screen
 
 
 class BackendError(Exception):
@@ -78,16 +78,66 @@ class ActionBackend(Protocol):
 
     def press(self, shortcut: Shortcut) -> None: ...
 
-    def scroll(self, pixels: int) -> None:
-        """Positive scrolls down."""
+    def open_url_in(self, url: str, app: AppInfo) -> None:
+        """Open a link in this browser, not the default one."""
+        ...
+
+    def arrange_window(self, app: AppInfo, place: str) -> None:
+        """The app's front window: a half of the screen, fill, centre, full screen or minimised."""
+        ...
+
+    def switch_desktop(self, direction: str) -> None:
+        """"next" or "previous" desktop (Mission Control's own shortcut)."""
+        ...
+
+    def media_key(self, key: str) -> None:
+        """Play or pause, next, previous, volume up or down, mute: the keyboard's own keys."""
+        ...
+
+    def clipboard_history(self) -> tuple[str, ...]:
+        """Recent plain-text copies, newest first, kept in memory only. Never private items."""
+        ...
+
+    def set_clipboard(self, text: str) -> None: ...
+
+    def trash(self, path: str) -> str:
+        """Move the item to the Trash; returns where it now is, so it can be put back."""
+        ...
+
+    def reveal(self, path: str) -> None:
+        """Select the item in a Finder window."""
+        ...
+
+    def forget_clipboard(self) -> None: ...
+
+    def scroll(self, pixels: int, at: tuple[float, float] | None = None) -> None:
+        """Positive scrolls down. With `at`, the pointer is moved there for the scroll and put back."""
+        ...
+
+    def scroll_panes(self, app: AppInfo) -> tuple[Pane, ...]:
+        """The scrollable areas of the app's front window, for "scroll the sidebar"."""
         ...
 
     def secure_input(self) -> bool: ...
 
     def focused_field(self, app: AppInfo) -> FocusedField | None: ...
 
+    def text_boxes(self, app: AppInfo) -> tuple[FocusedField, ...]:
+        """Every text box in the front window that can be typed into, such as a chat app's
+        message box and its search box. Empty if the window could not all be read."""
+        ...
+
     def insert_text(self, field: FocusedField, text: str) -> bool:
         """Insert at the cursor. True only if the text was then seen in the field."""
+        ...
+
+    def paste_text(self, field: FocusedField, text: str) -> bool:
+        """Several lines into that field with one paste, exactly as given. The owner's
+        clipboard is put back afterwards. True if the field was seen to change."""
+        ...
+
+    def type_keys(self, text: str) -> None:
+        """Type at the cursor with no field to check: for a terminal, which is never read."""
         ...
 
     def front_details(self, app: AppInfo, *, outline: bool = False) -> FrontDetails:
@@ -104,10 +154,19 @@ class ActionBackend(Protocol):
 
     def choose_menu(self, app: AppInfo, path: tuple[str, ...]) -> None: ...
 
-    def read_screen(self, app: AppInfo, *, fields_only: bool = False) -> Screen:
-        """The front window's title and elements. Never reads secure fields.
+    def read_screen(self, app: AppInfo, *, fields_only: bool = False, find: str = "") -> Screen:
+        """The front window's title and the elements on screen. Never reads secure fields.
 
-        With `fields_only`, just the text fields and areas, from a crowded window too."""
+        With `fields_only`, just the text fields and areas, from a crowded window too. With
+        `find`, clickable elements anywhere in the window whose text has those words."""
         ...
+
+    def read_text(self, app: AppInfo, limit: int) -> str:
+        """The front window's visible text, up to `limit` characters. Never a secure field."""
+        ...
+
+    def cursor_line(self, field: FocusedField) -> str | None:
+        """The text of the line holding the cursor in an editor, or None if it cannot be read."""
+        return None
 
     def press_element(self, handle: object) -> None: ...

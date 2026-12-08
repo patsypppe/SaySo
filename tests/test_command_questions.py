@@ -16,7 +16,7 @@ from tests.fakes import FakeBackend, FakeClock, ScriptedModel, call, reply
 
 CLAUDE = AppInfo("Claude", "id.claude")
 CLAWED = AppInfo("Clawed", "id.clawed")
-ASKED = "Which one? 1 Claude · 2 Clawed. Say a number."
+ASKED = "Which one?\n1. Claude\n2. Clawed\nSay a number, or “cancel”."
 
 
 class Desk:
@@ -112,7 +112,7 @@ def test_the_assistants_choices_are_shown_and_only_the_pick_goes_back(tmp_path: 
     desk = Desk(tmp_path, Agent(model, Config()))
     asked = desk.say("send the draft")
     assert asked.trace.result == "asked"
-    assert asked.text.startswith("Send which draft? 1 Mail draft · 2 " + "x" * 60 + " · 3 Chat draft.")
+    assert asked.text.startswith("Send which draft?\n1. Mail draft\n2. " + "x" * 60 + "\n3. Chat draft\n")
     assert "fourth" not in asked.text
     assert desk.backend.calls == []
     assert desk.say("three").text == "Sent it."

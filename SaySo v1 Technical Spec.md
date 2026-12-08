@@ -135,7 +135,7 @@ class ActionResult:
 
 - Match the **whole** utterance, never a substring.
 - Ignore case, extra spaces, end punctuation and a leading or trailing "please".
-- After `type` or `search Google for`, the words are literal. Keep them exactly, including a trailing "please". "Type close Safari" inserts "close Safari". The exception is a `type` that ends by naming a place: a terminal is refused, and a search bar, address bar, chat or message box goes to the agent, which puts the cursor there first. When a request is unclear the agent asks one short question, and the next words can answer it.
+- After `type` or `search Google for`, the words are literal. Keep them exactly, including a trailing "please". "Type close Safari" inserts "close Safari". The exception is a `type` that ends by naming a place: a terminal is refused unless the owner allowed typing into terminals (section 7), and a search bar, address bar, chat or message box goes to the agent, which puts the cursor there first. When a request is unclear the agent asks one short question, and the next words can answer it.
 - Accept ordinals and numbers in every form the recognizer produces ("third", "3rd", "three", "3").
 - Match tab phrases before `close <app>`.
 - `open <name>` is an app match, else a saved site, else `no_match`.
@@ -209,7 +209,7 @@ and `open_folder` use lessons too.
 These never prompt the owner. Each MUST have a test. A model prompt is never a safety control.
 
 - No shell, AppleScript or code-execution tool, and none built from transcripts or model output.
-- No typing or key presses into terminals or Script Editor. This is not airtight: other apps can also run commands.
+- No typing or key presses into terminals or Script Editor. This is not airtight: other apps can also run commands. One exception, off by default (Settings → Safety → "Allow typing into terminals", added 2026-12-08): words the owner spoke themselves are typed into a terminal, or into the terminal pane of an editor, as keystrokes with no line break, and Return is pressed only for an explicit "press enter" that the router builds for a terminal. The assistant's own actions carry no "spoken" mark, so it never types or presses keys in a terminal even with the switch on. Password fields, secure input, reading a terminal and running code stay blocked.
 - Never read, send, log or type into password fields or other secure fields. Block typing during secure input mode.
 - Never read selected text or the focused control's label from a secure field, during secure input, or from a terminal or terminal field.
 - Never force quit. Never quit Finder, SaySo or a system process.
@@ -228,6 +228,29 @@ These never prompt the owner. Each MUST have a test. A model prompt is never a s
 - Type as keystrokes into the field that has the cursor, once (changed on 2026-12-03: web-based apps accept an Accessibility insert and ignore it). Never replace the whole value.
 - Replace line breaks, including Unicode line separators, with spaces. Remove other control characters. Limit to 2,000 characters. Pressing Return is a separate `press_keys` call.
 - Never retry an unconfirmed insert.
+- Taking typed words back (added 2026-12-07): "delete what you typed" selects back over exactly the
+  characters SaySo typed last (at most 300, same app, within two minutes), reads the selection, and presses
+  Delete only if it is those very words. Otherwise it puts the cursor back and deletes nothing. The typed
+  words are held in memory only, are never sent to the model and never reach disk or the log.
+
+**Routines (added 2026-12-07)**
+
+- A routine is a name and up to 12 steps stored in `routines.json` (owner-only, replaced in one step, a
+  damaged file is never overwritten). A step can only be "open ..." or "switch to ...". At run time each
+  step goes through the router like a spoken command and anything that is not an opening is dropped, so a
+  routine never quits, types, presses keys or clicks. A routine cannot start another routine.
+- Names cannot start with a built-in verb. Built-in phrases always win over a routine of the same name.
+
+**Reading the window (added 2026-12-07)**
+
+- The assistant's `read_text` tool returns the window's visible text (up to 4,500 characters) marked as
+  data. It follows the same rules as `read_screen`: off when "screen reading" is off, never in a terminal,
+  a password field or a window showing key files. The text goes to the model, as screen reads already do.
+
+**Scrolling a named area (added 2026-12-07)**
+
+- "Scroll the sidebar down" finds the front window's outermost scroll areas, moves the pointer over the one
+  meant, scrolls, and puts the pointer back. If no such area exists nothing scrolls.
 
 **Dictation and sending**
 
@@ -359,7 +382,11 @@ not yet measured.
 
 **Settings window** (added 2026-12-04): menu bar, Settings. It may change timers, language, access switches, folders, websites, nicknames, agent limits and appearance, never the model address, key or hotkey. Its page loads nothing and every message from it is checked. The owner's switches (`policy.py`) only take away from what section 7 allows, and SaySo never acts on its own window. Details: `docs/superpowers/specs/2026-12-04-settings-window-design.md`.
 
-**Overlay:** a small panel with the live transcript, current step and result. It MUST NOT take keyboard focus or change the front app.
+**Overlay:** a small panel with the live transcript, current step and result. It MUST NOT take keyboard focus or change the front app. Each message is split by `ui/overlay_text.py` (pure) into a title, a quieter detail line (later lines, the "heard" note, or the rest of a long first line), a numbered choice list and a corner note for tokens. Questions are one line per choice (`clarify.question_text`); two apps with one name are told apart by their folder, never the full path.
+
+**Everyday commands** (added 2026-12-08): window places, desktops and media keys (`brain/everyday.py`, `actions/mac_extras.py`), an earlier copy pasted with the usual paste rules, a site in a named browser, snippets (`storage/snippets.py`, 0600, at most 50), timers and reminders (in memory only, text never logged; with the `clock_timers` switch on, a plain timer opens the `shortcuts://` link of the owner's "SaySo Timer" shortcut with only the seconds (`actions/clock_timer.py`), so Clock runs it and SaySo still runs no programs; it stays in SaySo when the switch is off, Clock is switched off or the link fails), and rewriting one selected paragraph with the owner's model: shown first, replaced only on "keep it" when the same words are still selected in the same app (`brain/rewrite.py`, `extras.py`). Calendar events and reminders (`brain/when.py`, `brain/organizer.py`, `organize.py`, `actions/mac_organizer.py`) are parsed from the words with Apple's date reader (NSDataDetector) plus rules for "in 2 hours", a bare "at 7" and "for 45 minutes", and written with EventKit, never by clicking: Calendar with "add events only" access, Reminders with full access (it has no narrower level), the `reminders_app` switch on by default. "Undo that" straight after removes the item. No time for an event is a question, not a guess; repeating events are refused. The assistant's prompt sends such requests to these commands and must read the screen before claiming it made or changed something. Code Mode is switched from the menu bar, by voice or in Settings. Copy history keeps 10 items in memory, skips concealed and transient types, and is switched in Settings → Safety. Do Not Disturb is not built: there is no public API.
+
+**Files and folders** (added 2026-12-08): make a folder or an empty file, rename, move, duplicate, move to the Trash, list, show in Finder and copy a path, by fixed words with no model (`brain/file_words.py`, `brain/places.py`, `brain/file_commands.py`, `actions/file_actions.py`). Only inside the saved folders and the folders within them, checked with real paths again at the moment of each change, so a link cannot lead out and a folder removed from Settings is off limits at once. Never permanent delete; never replaces an existing item; never moves a saved folder itself, a link, a hidden item, a key file or an app or package; never copies more than 2,000 items or 1 GB. "Undo that" right after a change takes it back (a new item only while still empty; trashed items come back from the Trash), for 10 minutes, in memory only. "It" means the item the last file command used. "Delete that" never means a file. Names are shown on the panel but never logged or said aloud. The assistant is told not to change files itself.
 
 **Key setup:** only the Anthropic key, from Milestone 3, entered in an `NSSecureTextField`. Add an Edit menu or equivalent so Command+V works. Show clear errors for rejected keys. Allow replace and delete. Store with `keyring`, service `SaySo`, account `anthropic_api_key`. Require the Keychain backend; never fall back to plain text.
 
@@ -457,3 +484,5 @@ A milestone is done only when its tests pass **and** the owner has completed the
 - [Clicky](https://github.com/farzaa/clicky): hold-to-talk, in Swift. It sends transcripts and replies to analytics; remove that before running
 - [Computer Control](https://github.com/guangyusong/computer-control): Mac actions in `AppActionService.swift`
 - [AXorcist](https://github.com/openclaw/AXorcist): Swift examples of Accessibility use
+
+**Code mode** (changed 2026-12-08): never on by itself. It is switched on by "code mode on", the menu bar item, or the `code_mode` switch in Settings (off by default; the old `code_mode_auto` key is dropped quietly); the spoken or menu choice lasts the session and beats the switch. While it is on, every request except the switch itself, "never mind" and answers to the assistant's own question goes to the assistant: no fixed phrase, routine or extra runs. The system prompt gains a coding brief (`brain/code_brief.py`: spoken code and symbols, VS Code's Mac shortcuts, writing code only as asked, care when editing) naming only the project folder's name, and one more tool, `make_item`, which makes an empty file or folder inside the project open in the editor through `FileActions` (saved folders checked again, no `..` or hidden parts, a new file opens in the editor). Typing need not match the spoken words, so "snake case user name" can type `user_name`. "Block running code" still refuses F5, F1, quick open and the command palette, and the brief says so when it is on.

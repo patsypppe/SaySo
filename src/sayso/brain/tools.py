@@ -34,7 +34,16 @@ TOOLS: list[dict[str, Any]] = [
     _tool("type_text", "Insert text at the cursor; does not press return.", text=_TEXT),
     _tool("list_menu", "List the front app's menus."),
     _tool("choose_menu_item", "Choose an item by its list_menu path.", path=_TEXT),
-    _tool("read_screen", "Read the front window: title, numbered elements."),
+    _tool(
+        "read_screen",
+        "Read the front window: numbered elements on screen. With find (a few words of a link,"
+        " button or item), search the whole window, also off screen, for clickable matches.",
+        find=_TEXT,
+    ),
+    _tool(
+        "read_text",
+        "Read the window's text, to summarise it or read it out.",
+    ),
     _tool("click_element", "Click an element by its read_screen number.", id={"type": "integer"}),
     _tool(
         "scroll",
@@ -67,4 +76,31 @@ TOOLS: list[dict[str, Any]] = [
             "description": "Up to 3 readings when asking; else empty.",
         },
     ),
+]
+
+GO_TO_LINE = _tool(
+    "go_to_line",
+    "Code editor only: go to or scroll to a line of the open file; the cursor ends at the end "
+    "of the line, and the reply gives its text. "
+    "Never use keys for this. Then type to add there (a comment after two spaces); to replace "
+    "the line, cmd+shift+left (its code, not the indent), then type.",
+    line={"type": "integer"},
+)
+# Whenever a code editor is in front, in Code Mode or not: going to a line changes no file.
+EDITOR_TOOLS: list[dict[str, Any]] = [*TOOLS[:-1], GO_TO_LINE, TOOLS[-1]]
+
+MAKE_ITEM = "make_item"
+# Only in Code Mode, and only inside the project open in the editor.
+CODE_TOOLS: list[dict[str, Any]] = [
+    *TOOLS[:-1],
+    _tool(
+        MAKE_ITEM,
+        "Make a new empty file or folder in the open project. folder is a path inside the "
+        "project, such as src/utils, or empty for its top. A new file opens in the editor.",
+        kind={"type": "string", "enum": ["file", "folder"]},
+        name=_TEXT,
+        folder=_TEXT,
+    ),
+    GO_TO_LINE,
+    TOOLS[-1],  # finish stays last
 ]

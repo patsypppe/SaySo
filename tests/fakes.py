@@ -168,6 +168,7 @@ class ScriptedModel:
     def __init__(self, *replies: dict[str, object]) -> None:
         self._replies = list(replies)
         self.requests: list[list[dict[str, object]]] = []
+        self.tools: list[list[dict[str, object]]] = []  # the tools offered with each request
         self.error: Exception | None = None
         self.finish_reason: str | None = None
         self.hook: Callable[[], None] = lambda: None
@@ -176,6 +177,7 @@ class ScriptedModel:
         self, messages: list[dict[str, object]], tools: list[dict[str, object]]
     ) -> tuple[dict[str, object], str]:
         self.requests.append(list(messages))
+        self.tools.append(list(tools))
         self.hook()
         if self.error is not None:
             raise self.error

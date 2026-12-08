@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from sayso.brain.suggestions import suggest
 from sayso.models import AppInfo
 from sayso.policy import OWN_ID, SCRIPT_APP_IDS
 from sayso.safety import NO_PAGE_TYPING_IDS, TERMINAL_IDS, url_block_reason
@@ -17,6 +18,9 @@ from sayso.storage.config import Config, Folder, Site, save_config
 from sayso.storage.history import HistoryStore, Tokens, UsageMeter
 from sayso.storage.lessons import LessonStore
 from sayso.storage.live import LiveConfig
+from sayso.storage.routines import Routine, RoutineError, RoutineStore, parse_steps
+from sayso.storage.snippets import MAX_TEXT_CHARS as MAX_SNIPPET_CHARS
+from sayso.storage.snippets import Snippet, SnippetError, SnippetStore
 from sayso.ui.permissions import PermissionRow
 
 SWITCHES = (
@@ -25,10 +29,16 @@ SWITCHES = (
     "screen_reading",
     "block_permanent_delete",
     "block_code_run",
+    "allow_terminal_typing",
+    "code_mode",
+    "clipboard_history",
+    "clock_timers",
+    "reminders_app",
     "saved_sites_only",
     "keep_history",
     "learn_corrections",
     "custom_speech_model",
+    "whisper_speech",
     "speak_results",
 )
 CHOICES: Mapping[str, tuple[str, ...]] = {
@@ -195,6 +205,8 @@ class SettingsService:
         history: HistoryStore | None = None,
         usage: UsageMeter | None = None,
         lessons: LessonStore | None = None,
+        routines: RoutineStore | None = None,
+        snippets: SnippetStore | None = None,
     ) -> None:
         self._live = live
         self._path = path
@@ -212,6 +224,8 @@ class SettingsService:
         self._history = history
         self._usage = usage
         self._lessons = lessons
+        self._routines = routines
+        self._snippets = snippets
         self._error = ""
 
     def handle(self, raw: str) -> dict[str, Any]:
@@ -243,6 +257,21 @@ class SettingsService:
         elif kind == "clear_lessons":
             if self._lessons is not None:
                 self._lessons.clear()
+        elif kind == "add_routine":
+            self._add_routine(message)  # type: ignore[arg-type]
+        elif kind == "remove_routine":
+            self._remove_routine(_text(message, "name"))  # type: ignore[arg-type]
+        elif kind == "clear_routines":
+            if self._routines is not None:
+                self._routines.clear()
+        elif kind == "add_snippet":
+            self._add_snippet(message)  # type: ignore[arg-type]
+        elif kind == "remove_snippet":
+            if self._snippets is not None and not self._snippets.remove(_text(message, "name")):  # type: ignore[arg-type]
+                raise SettingsError("The change could not be saved.")
+        elif kind == "clear_snippets":
+            if self._snippets is not None:
+                self._snippets.clear()
         elif kind == "open_logs":
             self._open_logs()
         elif kind == "permission":
@@ -261,6 +290,52 @@ class SettingsService:
         if self._lessons.warning:
             raise SettingsError("Choose Forget all to start the lessons again.")
         if not self._lessons.remove(heard):
+            raise SettingsError("The change could not be saved.")
+
+    def _add_routine(self, message: Mapping[str, object]) -> None:
+        store = self._routines
+        if store is None:
+            return
+        if store.warning:
+            raise SettingsError("Choose Forget all to start the routines again.")
+        steps = message.get("steps")
+        if not isinstance(steps, str) or len(steps) > 2000:
+            raise SettingsError("List the apps, websites or folders to open.")
+        try:
+            kept = store.add(Routine(_text(message, "name"), parse_steps(steps)))
+        except RoutineError as error:
+            raise SettingsError(str(error)) from None
+        if not kept:
+            self._rejected_routine(Routine(_text(message, "name"), parse_steps(steps)))
+
+    @staticmethod
+    def _rejected_routine(routine: Routine) -> None:
+        """The store only says no; say why, using the same checks."""
+        from sayso.storage.routines import checked
+
+        try:
+            checked(routine)
+        except RoutineError as error:
+            raise SettingsError(str(error)) from None
+        raise SettingsError("The routine could not be saved.")
+
+    def _add_snippet(self, message: Mapping[str, object]) -> None:
+        if self._snippets is None:
+            return
+        text = message.get("text")
+        if not isinstance(text, str) or len(text) > MAX_SNIPPET_CHARS:
+            raise SettingsError(f"A snippet is between 1 and {MAX_SNIPPET_CHARS} characters.")
+        try:
+            self._snippets.add(Snippet(_text(message, "name"), text))
+        except SnippetError as error:
+            raise SettingsError(str(error)) from None
+
+    def _remove_routine(self, name: str) -> None:
+        if self._routines is None:
+            return
+        if self._routines.warning:
+            raise SettingsError("Choose Forget all to start the routines again.")
+        if not self._routines.remove(name):
             raise SettingsError("The change could not be saved.")
 
     def _check_unlocked(self) -> None:
@@ -305,6 +380,17 @@ class SettingsService:
                 {"heard": item.heard, "meant": item.meant}
                 for item in (() if self._lessons is None else self._lessons.all())
             ],
+            "routines": [
+                {"name": item.name, "steps": list(item.steps)}
+                for item in (() if self._routines is None else self._routines.all())
+            ],
+            "snippets": [
+                {"name": item.name, "text": item.text}
+                for item in (() if self._snippets is None else self._snippets.all())
+            ],
+            "snippets_warning": "" if self._snippets is None else self._snippets.warning or "",
+            "suggestions": [] if self._history is None else suggest(self._history.entries()),
+            "routines_warning": "" if self._routines is None else self._routines.warning or "",
             "lessons_warning": "" if self._lessons is None else self._lessons.warning or "",
             "model": {"name": config.agent_model, "ready": self._model_ready},
             "locked": self._locked or "",

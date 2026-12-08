@@ -45,7 +45,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # a redirect would send the key somewhere else
 
 
-def _default_opener() -> Opener:
+def default_opener() -> Opener:
     if urllib.request.getproxies().get("https"):  # only urllib knows how to use a proxy
         return urllib.request.build_opener(NoRedirect)
     return KeepAliveOpener()
@@ -71,7 +71,7 @@ class ModelClient:
         self.effort = effort  # how long the model may think before answering
         # Told the input and output tokens the service counted for each answer.
         self.on_usage: Callable[[int, int], None] | None = None
-        self._opener = opener or _default_opener()
+        self._opener = opener or default_opener()
 
     def chat(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
@@ -80,8 +80,7 @@ class ModelClient:
         body = {
             "model": self._model,
             "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
+            **({"tools": tools, "tool_choice": "auto"} if tools else {}),  # a rewrite has none
             "temperature": 0,
             "max_tokens": MAX_OUTPUT_TOKENS,
         }

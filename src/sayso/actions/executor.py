@@ -5,15 +5,19 @@ on the cancel token first, so after a cancel nothing more is sent.
 """
 
 import os
-import threading
 from collections.abc import Callable
 from urllib.parse import quote_plus
 
 from sayso.actions.backend_base import ActionBackend, BackendError
-from sayso.actions.keys import Shortcut, send_shortcut, shortcut_for
+from sayso.actions.box_pick import MAX_FOR_MODEL, describe_box, pick_box
+from sayso.actions.everyday_actions import EverydayActions
+from sayso.actions.file_actions import FileActions
+from sayso.actions.cancel import CancelToken, _Cancelled, _change, _check
+from sayso.actions.panes import choose_pane, pane_name
+from sayso.actions.keys import Shortcut, parse_keys, send_shortcut, shortcut_for
 from sayso.brain.mail import Draft, compose_url, is_address, spoken_address
 from sayso.clock import Clock
-from sayso.models import Action, ActionName, ActionResult, AppInfo
+from sayso.models import FILE_ACTIONS, Action, ActionName, ActionResult, AppInfo, FocusedField
 from sayso.brain.files import inside
 from sayso.policy import (
     app_refusal,
@@ -21,14 +25,19 @@ from sayso.policy import (
     file_app_refusal,
     folder_app_refusal,
     key_refusal,
+    is_editor,
     link_refusal,
 )
 from sayso.safety import (
     BROWSER_IDS,
+    SECURE_SUBROLE,
     NO_PAGE_TYPING_IDS,
     TERMINAL_IDS,
     TEXT_ROLES,
     field_block_reason,
+    has_line_break,
+    sanitize_block,
+    is_terminal_field,
     key_file_reason,
     keys_block_reason,
     press_block_reason,
@@ -49,6 +58,9 @@ NEEDS_ACCESSIBILITY = ActionResult("blocked", "Allow Accessibility in Permission
 SENT = ActionResult("sent_unconfirmed")
 VERIFIED = ActionResult("verified")
 FINDER = AppInfo("Finder", "com.apple.finder")
+CLICK_FIRST = "Click in the box first, then say it again."
+MAX_UNTYPE = 300  # longer than this is left to undo
+SELECT_SETTLE_S = 0.05  # for the selection to show before it is read
 MAX_REPEATS = 5  # "undo three times": never more than this
 SCROLL_PAUSE_S = 0.03  # between the steps of a long scroll
 EDGE_STEPS = 25  # "all the way" is this many big steps, then it stops (a feed may never end)
@@ -68,53 +80,6 @@ FRONT_KEYS = frozenset(
 )
 
 
-class _Cancelled(Exception):
-    pass
-
-
-class CancelToken:
-    """One per command. cancel() and begin() share a lock, so `acted` is exact."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._cancelled = False
-        self._acted = False
-
-    def cancel(self) -> None:
-        with self._lock:
-            self._cancelled = True
-
-    @property
-    def cancelled(self) -> bool:
-        with self._lock:
-            return self._cancelled
-
-    @property
-    def acted(self) -> bool:
-        """Something that changes the Mac was started before any cancel."""
-        with self._lock:
-            return self._acted
-
-    def begin(self) -> bool:
-        """Claim the right to change something now. False once cancelled."""
-        with self._lock:
-            if self._cancelled:
-                return False
-            self._acted = True
-            return True
-
-
-def _check(token: CancelToken) -> None:
-    if token.cancelled:
-        raise _Cancelled
-
-
-def _change(token: CancelToken, call: Callable[[], None]) -> None:
-    if not token.begin():
-        raise _Cancelled
-    call()
-
-
 def _app(action: Action) -> AppInfo:
     args = action.args
     return AppInfo(args["name"], args["bundle_id"], args.get("path"))
@@ -122,6 +87,11 @@ def _app(action: Action) -> AppInfo:
 
 def _unseen(app: AppInfo) -> str:
     return f"{app.name} is open, but its window did not come into view."
+
+
+def _may_move_to_box(field: FocusedField | None) -> bool:
+    """Never away from a password box or a terminal the owner is in."""
+    return field is None or (field.subrole != SECURE_SUBROLE and not is_terminal_field(field))
 
 
 class Executor:
@@ -132,15 +102,30 @@ class Executor:
         config: Config,
         *,
         on_event: Callable[[str], None] = lambda _: None,
+        choose_box: Callable[[str, tuple[str, ...]], int | None] | None = None,
     ) -> None:
         self._on_event = on_event
+        self._choose_box = choose_box  # asks the model, when the boxes alone do not settle it
         self._backend = backend
         self._clock = clock
         self._config = config
+        self._everyday = EverydayActions(
+            backend, clock, lambda: self._config,
+            lambda app, token: self._bring_front(app, token, activate=False),
+        )
+        self._files = FileActions(backend, clock, lambda: self._config)
 
     @property
     def backend(self) -> ActionBackend:
         return self._backend
+
+    @property
+    def clock(self) -> Clock:
+        return self._clock
+
+    @property
+    def files(self) -> FileActions:
+        return self._files
 
     @property
     def config(self) -> Config:
@@ -163,6 +148,13 @@ class Executor:
             ActionName.OPEN_FILE: self._file,
             ActionName.COMPOSE_MAIL: self._mail,
             ActionName.FILL_FIELD: self._fill,
+            ActionName.DELETE_TYPED: self._delete_typed,
+            ActionName.PRESS_RETURN: self._press_return,
+            ActionName.ARRANGE_WINDOW: self._everyday.arrange,
+            ActionName.SWITCH_DESKTOP: self._everyday.desktop,
+            ActionName.MEDIA_KEY: self._everyday.media,
+            ActionName.PASTE_EARLIER: self._everyday.paste_earlier,
+            **dict.fromkeys(FILE_ACTIONS, self._files.run),
             **dict.fromkeys(FRONT_KEYS, self._front_keys),
         }
         try:
@@ -283,6 +275,8 @@ class Executor:
         return SENT
 
     def _site(self, action: Action, token: CancelToken) -> ActionResult:
+        if "bundle_id" in action.args:  # "open github in safari"
+            return self._everyday.site_in(action, token)
         return self._open_url(action.args["url"], token)
 
     def _search(self, action: Action, token: CancelToken) -> ActionResult:
@@ -469,11 +463,21 @@ class Executor:
             return blocked
         sign = 1 if action.args["direction"] == "down" else -1
         steps, pixels = self._scroll_plan(action.args.get("amount", "page"))
+        at = None
+        if pane := action.args.get("pane"):
+            front = self._backend.front_app()
+            found = None if front is None else choose_pane(pane, self._backend.scroll_panes(front))
+            if found is None:
+                return ActionResult("failed", f"Could not find the {pane_name(pane)} to scroll.")
+            at = found.center
         for step in range(steps):
             if step:
                 self._clock.sleep(SCROLL_PAUSE_S)
                 _check(token)
-            _change(token, lambda: self._backend.scroll(sign * pixels))
+            if at is None:
+                _change(token, lambda: self._backend.scroll(sign * pixels))
+            else:
+                _change(token, lambda: self._backend.scroll(sign * pixels, at))
         return SENT
 
     def _scroll_plan(self, amount: str) -> tuple[int, int]:
@@ -486,18 +490,28 @@ class Executor:
         }
         return plans.get(amount, (1, pixels))
 
-    def _typing_refusal(self, intended_id: str | None) -> str | None:
+    def _terminal_ok(self, action: Action) -> bool:
+        """Typing into a terminal: only the owner's own words, and only with the switch on.
+        The assistant builds its actions without "spoken", so it can never get here."""
+        return self._config.allow_terminal_typing and action.args.get("spoken") == "1"
+
+    def _typing_refusal(self, intended_id: str | None, *, terminal_ok: bool = False) -> str | None:
         front = self._backend.front_app()
-        if refused := typing_block_reason(front, intended_id, self._backend.secure_input()):
+        secure = self._backend.secure_input()
+        if refused := typing_block_reason(front, intended_id, secure, terminal_ok=terminal_ok):
             return refused
         return None if front is None else app_refusal(front, self._config)
 
-    def _type(self, action: Action, token: CancelToken) -> ActionResult:
+    def _delete_typed(self, action: Action, token: CancelToken) -> ActionResult:
+        """Take back the words SaySo just typed: select back over exactly that many characters,
+        check the selection is those very words, and only then delete. Otherwise nothing goes."""
         if not self._backend.can_control():
             return NEEDS_ACCESSIBILITY
-        text = sanitize_text(action.args["text"])
-        if not text.strip():
-            return ActionResult("blocked", "There was nothing to type.")
+        typed = sanitize_text(action.args.get("text", ""))
+        if not typed:
+            return ActionResult("blocked", "There is nothing typed to delete.")
+        if len(typed) > MAX_UNTYPE:
+            return ActionResult("blocked", "That is too long to delete here. Say undo instead.")
         intended = action.args.get("bundle_id")
         front = self._backend.front_app()
         refused = typing_block_reason(front, intended, self._backend.secure_input())
@@ -505,15 +519,120 @@ class Executor:
             return ActionResult("blocked", refused or "Could not tell which app is in front.")
         if blocked := self._off_limits(front):
             return blocked
+        page_ok = front.bundle_id in self._config.typing_apps and front.bundle_id not in NO_PAGE_TYPING_IDS
         field = self._backend.focused_field(front)
+        if refused := field_block_reason(field, page_ok=page_ok):
+            return ActionResult("blocked", refused)
+        _check(token)
+        if not token.begin():
+            raise _Cancelled
+        for number in range(len(typed)):
+            if number % 25 == 0:
+                _check(token)
+            self._backend.press(Shortcut("left", ("shift",)))
+        self._clock.sleep(SELECT_SETTLE_S)
+        try:
+            selected: str | None = self._backend.front_details(front).selection
+        except BackendError:
+            selected = None  # could not check: the same as not matching
+        if selected != typed:
+            self._backend.press(Shortcut("right"))  # the cursor goes back where it was
+            return ActionResult(
+                "blocked", "That is not what SaySo typed, so nothing was deleted. Say undo instead."
+            )
+        _check(token)
+        self._backend.press(Shortcut("delete"))
+        return SENT
+
+    def _type(self, action: Action, token: CancelToken) -> ActionResult:
+        if not self._backend.can_control():
+            return NEEDS_ACCESSIBILITY
+        raw = action.args["text"]
+        several_lines = has_line_break(raw)  # pasted whole, so lines and indentation survive
+        text = sanitize_block(raw) if several_lines else sanitize_text(raw)
+        if not text.strip():
+            return ActionResult("blocked", "There was nothing to type.")
+        intended = action.args.get("bundle_id")
+        terminal_ok = self._terminal_ok(action)
+        front = self._backend.front_app()
+        refused = typing_block_reason(
+            front, intended, self._backend.secure_input(), terminal_ok=terminal_ok
+        )
+        if refused or front is None:
+            return ActionResult("blocked", refused or "Could not tell which app is in front.")
+        if blocked := self._off_limits(front):
+            return blocked
+        field = self._backend.focused_field(front)
+        in_terminal = terminal_ok and (
+            front.bundle_id in TERMINAL_IDS or (field is not None and is_terminal_field(field))
+        )
+        if in_terminal:  # keys on one line only: a line break would run a command
+            return self._type_in_terminal(sanitize_text(raw), intended, field, token)
         page_ok = front.bundle_id in self._config.typing_apps and front.bundle_id not in NO_PAGE_TYPING_IDS
         refused = field_block_reason(field, page_ok=page_ok)
+        if refused and _may_move_to_box(field):
+            # The cursor is elsewhere, such as on a chat app's "New" link: the words go in the
+            # app's message box, when it is plain which one that is.
+            box = self._message_box(front)
+            if box is not None:
+                field, refused = box, None
         if refused or field is None:
-            return ActionResult("blocked", refused or "No text field has the cursor.")
+            return ActionResult("blocked", f"{refused or 'No text field has the cursor.'} {CLICK_FIRST}")
         _check(token)
         if refused := self._typing_refusal(intended):  # looked up again just before acting
             return ActionResult("blocked", refused)
         if not token.begin():
             raise _Cancelled
-        # Inserted once. An unconfirmed insert is never tried again.
-        return VERIFIED if self._backend.insert_text(field, text) else SENT
+        # Inserted once. An unconfirmed insert is never tried again. A paste never presses Return.
+        insert = self._backend.paste_text if several_lines else self._backend.insert_text
+        return VERIFIED if insert(field, text) else SENT
+
+    def _message_box(self, front: AppInfo) -> FocusedField | None:
+        boxes = tuple(box for box in self._backend.text_boxes(front) if field_block_reason(box) is None)
+        index = pick_box(boxes)
+        if index is None and self._choose_box is not None and 1 < len(boxes) <= MAX_FOR_MODEL:
+            try:
+                index = self._choose_box(front.name, tuple(describe_box(box) for box in boxes))
+            except Exception:  # the model is a help here, never a reason to fail
+                index = None
+            self._on_event("box_by_model" if index is not None else "box_model_unsure")
+        return boxes[index] if index is not None and 0 <= index < len(boxes) else None
+
+    def _type_in_terminal(
+        self, text: str, intended: str | None, field: FocusedField | None, token: CancelToken
+    ) -> ActionResult:
+        """Keystrokes only: a terminal is never read, so nothing is checked afterwards. The text
+        has no line break, so nothing is run until the owner says "press enter"."""
+        if field is not None and field.subrole == SECURE_SUBROLE:
+            return ActionResult("blocked", "SaySo does not type into password fields.")
+        _check(token)
+        if refused := self._typing_refusal(intended, terminal_ok=True):
+            return ActionResult("blocked", refused)
+        if not token.begin():
+            raise _Cancelled
+        self._backend.type_keys(text)
+        return SENT
+
+    def _press_return(self, action: Action, token: CancelToken) -> ActionResult:
+        """Return, in a terminal only, and only when the owner switched typing there on."""
+        if not self._config.allow_terminal_typing:
+            return ActionResult("blocked", "Typing into terminals is switched off in SaySo Settings.")
+        if not self._backend.can_control():
+            return NEEDS_ACCESSIBILITY
+        intended = action.args.get("bundle_id")
+        front = self._backend.front_app()
+        refused = typing_block_reason(front, intended, self._backend.secure_input(), terminal_ok=True)
+        if refused or front is None:
+            return ActionResult("blocked", refused or "Could not tell which app is in front.")
+        if blocked := self._off_limits(front):
+            return blocked
+        field = self._backend.focused_field(front)
+        if not (front.bundle_id in TERMINAL_IDS or (field is not None and is_terminal_field(field))):
+            return ActionResult("blocked", 'Return is only pressed in a terminal. Say "send it" to send.')
+        if field is not None and field.subrole == SECURE_SUBROLE:
+            return ActionResult("blocked", "SaySo does not press keys in password fields.")
+        _check(token)
+        if not token.begin():
+            raise _Cancelled
+        self._backend.press(Shortcut("return"))
+        return SENT

@@ -34,6 +34,12 @@
   const heading = (text) => el("h2", { textContent: text });
   const button = (label, onclick, extra = "") =>
     el("button", { type: "button", className: `act ${extra}`, textContent: label, onclick });
+  const hint = (text) => el("p", { className: "hint", textContent: text });
+  const says = (...phrases) => el("p", { className: "says" },
+    ...phrases.map((phrase) => el("span", { className: "phrase", textContent: `“${phrase}”` })));
+  const remove = (label, onclick) =>
+    el("button", { type: "button", className: "quiet", textContent: "Remove",
+      "aria-label": `Remove ${label}`, onclick });
 
   function toggle(id, checked, label, onchange, disabled = false) {
     return el("input", {
@@ -117,7 +123,9 @@
           [["en-US", "English (US)"], ["en-GB", "English (UK)"], ["en-IN", "English (India)"],
             ["en-AU", "English (Australia)"]]),
         switchRow("custom_speech_model", "Tuned speech for your apps",
-          "Experiment: teaches Apple’s recogniser your app and site names. English (US) only")),
+          "Experiment: teaches Apple’s recogniser your app and site names. English (US) only"),
+        switchRow("whisper_speech", "Whisper for the final words",
+          "Sends each finished command’s audio to your assistant service’s whisper. Better with file names; adds about half a second. Audio leaves this Mac")),
     ];
   }
 
@@ -128,18 +136,22 @@
       const shown = state.apps.filter((app) => app.name.toLowerCase().includes(wanted));
       list.replaceChildren(...shown.map((app) => {
         const blockedByCode = app.script && state.settings.block_code_run;
-        const detail = app.terminal ? "Terminal: SaySo never types or presses keys here"
+        const on = app.allowed && !app.terminal && !blockedByCode;
+        const detail = app.terminal
+          ? (state.settings.allow_terminal_typing ? "Only words you say, set under Safety" : "Never typed into")
           : blockedByCode ? "Off while running code is blocked" : null;
-        const use = toggle(`app-${app.bundle_id}`, app.allowed && !app.terminal && !blockedByCode,
-          `Let SaySo use ${app.name}`,
+        const use = toggle(`app-${app.bundle_id}`, on, `Let SaySo use ${app.name}`,
           (allowed) => send({ type: "app", bundle_id: app.bundle_id, allowed }),
           app.terminal || blockedByCode);
-        const page = app.terminal ? null : button(
-          app.page ? "Types on the page" : "Type on the page",
-          () => send({ type: "typing_app", bundle_id: app.bundle_id, allowed: !app.page }),
-          app.page ? "main" : "");
-        return row(app.name, detail || (app.page ? "SaySo types on the page here, with no text field in view" : null),
-          el("div", { style: "display:flex;gap:12px;align-items:center" }, page, use));
+        // A quiet text option, only for apps in use: typing with no text field in view.
+        const page = on ? el("button", {
+          type: "button", className: `option${app.page ? " on" : ""}`,
+          textContent: app.page ? "Types on the page" : "Type on the page",
+          "aria-pressed": String(Boolean(app.page)),
+          title: "For pages with no text field in view, such as some web editors",
+          onclick: () => send({ type: "typing_app", bundle_id: app.bundle_id, allowed: !app.page }),
+        }) : null;
+        return row(app.name, detail, el("div", { className: "controls" }, page, use));
       }));
       if (!shown.length) list.append(empty("No app has that name."));
     };
@@ -155,16 +167,16 @@
   function folders() {
     const rows = state.folders.map((folder) =>
       row(`“${folder.name}”`, folder.path,
-        button("Remove", () => send({ type: "remove_folder", name: folder.name }))));
+        remove(folder.name, () => send({ type: "remove_folder", name: folder.name }))));
     return [
       group(...(rows.length ? rows
         : [empty("No folders yet. Add one, then say “open” and its name.")])),
       el("div", { className: "adder" },
         button("Add folder…", () => send({ type: "add_folder" }), "main")),
-      el("p", { className: "lead", style: "margin-top:14px", textContent:
-        "Say “open projects folder” or “open projects in VS Code”. Say “open keys dot py in " +
-        "VS Code” to open a file inside these folders. SaySo opens only these by name. To stop " +
-        "it browsing elsewhere in Finder, switch Finder off under Apps." }),
+      says("open projects folder", "open keys dot py in VS Code", "make a new folder called test in projects",
+        "rename test to demo", "move it to the trash", "undo that", "what's in projects"),
+      hint("SaySo opens and changes files only inside these folders. It never deletes for good: " +
+        "“trash” uses the Trash, and “undo that” puts things back."),
     ];
   }
 
@@ -180,10 +192,10 @@
   function words() {
     const sites = state.sites.map((site) =>
       row(`“${site.name}”`, site.url,
-        button("Remove", () => send({ type: "remove_site", id: site.id }))));
+        remove(site.name, () => send({ type: "remove_site", id: site.id }))));
     const names = state.aliases.map((alias) =>
       row(`“${alias.spoken}”`, `opens ${alias.app}`,
-        button("Remove", () => send({ type: "remove_alias", spoken: alias.spoken }))));
+        remove(alias.spoken, () => send({ type: "remove_alias", spoken: alias.spoken }))));
     return [
       heading("Websites"),
       group(...(sites.length ? sites : [empty("No websites saved yet.")])),
@@ -200,17 +212,90 @@
   function learned() {
     const rows = state.lessons.map((lesson) =>
       row(`“${lesson.heard}” → ${lesson.meant}`, null,
-        button("Remove", () => send({ type: "remove_lesson", heard: lesson.heard }))));
+        remove(lesson.heard, () => send({ type: "remove_lesson", heard: lesson.heard }))));
     const keep = group(switchRow("learn_corrections", "Learn from “no, I meant …”",
-      "Say it after SaySo mishears a name. Never used for quitting"));
+      "After SaySo mishears a name. Never used for quitting"));
     keep.style.marginBottom = "14px";
     const nothing = state.lessons_warning || "Nothing learned yet.";
     return [
       heading("Learned from your corrections"),
       keep,
       group(...(rows.length ? rows : [empty(nothing)])),
-      el("div", { className: "adder" },
-        button("Forget all", () => send({ type: "clear_lessons" }))),
+      rows.length ? el("div", { className: "adder" },
+        button("Forget all", () => send({ type: "clear_lessons" }))) : null,
+    ];
+  }
+
+  let routineName = "";
+
+  function shortcuts() {
+    const routines = state.routines.map((item) =>
+      row(`“${item.name}”`, item.steps.join(", "),
+        remove(item.name, () => send({ type: "remove_routine", name: item.name }))));
+    const name = el("input", {
+      type: "text", id: "routine-name", placeholder: "Name you will say", value: routineName,
+      "aria-label": "Name you will say", oninput: (event) => { routineName = event.target.value; },
+    });
+    const steps = el("input", {
+      type: "text", id: "routine-steps", "aria-label": "What it opens",
+      placeholder: "Opens, such as slack, notes, projects folder",
+    });
+    const form = el("form", {
+      className: "adder",
+      onsubmit: (event) => {
+        event.preventDefault();
+        send({ type: "add_routine", name: name.value, steps: steps.value });
+        routineName = "";
+      },
+    }, name, steps, el("button", { type: "submit", className: "act main", textContent: "Add" }));
+    const ideas = state.suggestions.map((idea) =>
+      row(`“${idea.phrase}”`, `${idea.times} times, ${idea.tokens.toLocaleString()} tokens`,
+        button("Make a shortcut", () => { routineName = idea.phrase.split(" ").slice(0, 4).join(" "); draw();
+          document.getElementById("routine-steps")?.focus(); })));
+    return [
+      group(...(routines.length ? routines
+        : [empty(state.routines_warning || "No shortcuts yet. One name can open apps, websites and folders together.")])),
+      form,
+      says("work setup", "save this setup as work setup", "forget the work setup routine"),
+      routines.length ? el("div", { className: "adder" },
+        button("Forget all", () => send({ type: "clear_routines" }))) : null,
+      ...snippets(),
+      ...clockTimers(),
+      ...(ideas.length ? [
+        heading("Said often"),
+        hint("Each of these costs a model call. Make one a shortcut if it only opens things."),
+        group(...ideas),
+      ] : []),
+    ];
+  }
+
+  function clockTimers() {
+    return [
+      heading("Timers, reminders and events"),
+      group(
+        switchRow("reminders_app", "Add reminders to Reminders",
+          "“remind me to call mom tomorrow at 5” goes to the Reminders app"),
+        switchRow("clock_timers", "Send timers to Clock",
+          "“set a timer for 20 minutes” runs your SaySo Timer shortcut")),
+      says("make an event called dentist tomorrow at 3", "add lunch with Sam to my calendar friday 1 to 2pm",
+        "undo that"),
+      hint("Events go straight into Calendar; SaySo may add events but never reads your calendar. " +
+        "For Clock, make the shortcut once in the Shortcuts app: click +, name it SaySo Timer, add " +
+        "Start Timer, set its length to Shortcut Input in seconds, then add Open App with Clock."),
+    ];
+  }
+
+  function snippets() {
+    const rows = state.snippets.map((item) =>
+      row(`“${item.name}”`, item.text,
+        remove(item.name, () => send({ type: "remove_snippet", name: item.name }))));
+    return [
+      heading("Snippets"),
+      group(...(rows.length ? rows
+        : [empty(state.snippets_warning || "No snippets yet. Save text you type often.")])),
+      adder([["snippet-name", "Name, such as address"], ["snippet-text", "The text it types"]],
+        "Add", ([name, text]) => ({ type: "add_snippet", name, text })),
+      says("type my address", "paste the signature snippet"),
     ];
   }
 
@@ -218,16 +303,25 @@
     return [
       group(
         switchRow("block_permanent_delete", "Block permanent delete",
-          "Empty Trash and delete-immediately keys, menus and buttons"),
+          "Empty Trash and delete-immediately"),
         switchRow("block_code_run", "Block running code",
-          "Run and Terminal commands in editors, Shortcuts and Automator"),
+          "Run commands in editors, Shortcuts and Automator"),
         switchRow("saved_sites_only", "Only open saved websites",
-          "For links the assistant chooses. Google searches still work"),
+          "For links the assistant picks. Searches still work"),
         switchRow("screen_reading", "Let the assistant read the screen",
-          "Window text, title and selected text go to your model. Off means more guessing")),
-      el("p", { className: "lead", style: "margin-top:14px", textContent:
-        "These blocks are not airtight: apps can have other ways to do the same thing. " +
-        "Password fields, terminals and force quit are always blocked." }),
+          "Window text and the selection go to your model")),
+      heading("Code and terminals"),
+      group(
+        switchRow("code_mode", "Code Mode",
+          "Everything you say goes to the assistant, briefed for coding. Or say “code mode on”"),
+        switchRow("allow_terminal_typing", "Type into terminals",
+          "Only words you say. Return only on “press enter”")),
+      heading("Copying"),
+      group(
+        switchRow("clipboard_history", "Remember recent copies",
+          "Last 10 copies, on this Mac only. Applies after reopening SaySo")),
+      hint("Password fields and force quit are always blocked. Apps can have other ways to do " +
+        "the same thing, so these are guards, not guarantees."),
     ];
   }
 
@@ -236,7 +330,7 @@
     return [
       group(
         switchRow("agent_enabled", "Use the AI assistant",
-          "Off means only the built-in commands work, and nothing is sent anywhere"),
+          "Off: only built-in commands, nothing sent anywhere"),
         row("Model", model.ready ? model.name : "Not set up",
           el("span", { className: model.ready ? "" : "tag",
             textContent: model.ready ? "Key in Keychain" : "No key" }))),
@@ -256,13 +350,12 @@
           [["bottom", "Bottom of the screen"], ["top", "Top of the screen"]]),
         slider("result_linger_s", "Keep results on screen", null, 1, seconds)),
       group(
-        choose("token_display", "Token count", "Today’s tokens stay visible and tick up as SaySo works",
+        choose("token_display", "Token count", "Today’s total, updated as SaySo works",
           [["off", "Off"], ["menu_bar", "In the menu bar"],
            ["menu_bar_and_panel", "Menu bar and a corner panel"]])),
       group(
         switchRow("speak_results", "Say results aloud",
-          "A short sentence such as “Opened keys.py in Visual Studio Code.” Never your words or " +
-          "anything from the screen. Listening restarts when it finishes; tap to cut it short")),
+          "A short line like “Opened Notes.” Never your words or the screen")),
     ];
   }
 
@@ -315,25 +408,24 @@
       heading("Tokens used by the assistant"),
       group(spent("Today", state.usage.today), spent("Last 7 days", state.usage.week),
         spent("Since counting began", state.usage.all)),
-      el("p", { className: "lead", style: "margin-top:14px", textContent:
-        "Counted from what your model service reports. Built-in commands use none." }),
+      hint("As reported by your model service. Built-in commands use none."),
       heading("Recent commands"),
       keep,
       group(...(entries.length ? entries : [empty("No commands yet.")])),
-      el("div", { className: "adder" },
-        button("Clear history", () => send({ type: "clear_history" }))),
+      entries.length ? el("div", { className: "adder" },
+        button("Clear history", () => send({ type: "clear_history" }))) : null,
     ];
   }
 
   const PAGES = [
     ["listening", "Listening", "Timers and how you start talking.", listening],
     ["apps", "Apps", "SaySo only touches apps that are switched on.", apps],
-    ["folders", "Folders", "Folders you can open by saying their name.", folders],
+    ["folders", "Folders", "Folders you can open and organise by voice.", folders],
     ["words", "Websites & names", "Words SaySo should know.", words],
-    ["safety", "Safety", "What SaySo must not do, whoever asks.", safety],
-    ["assistant", "Assistant", "The AI that handles everything beyond built-in commands.",
-      assistant],
-    ["screen", "Appearance", "The floating panel.", screen],
+    ["shortcuts", "Shortcuts", "One name for several things, and text you type often.", shortcuts],
+    ["safety", "Safety", "What SaySo will not do, whoever asks.", safety],
+    ["assistant", "Assistant", "The AI for anything beyond built-in commands.", assistant],
+    ["screen", "Appearance", "The floating panel and spoken results.", screen],
     ["history", "History", "What you asked for, and what it cost.", history],
     ["privacy", "Privacy", "Permissions and what stays on your Mac.", privacy],
   ];
@@ -360,7 +452,7 @@
     page.setAttribute("aria-labelledby", `tab-${current}`);
     page.replaceChildren(
       el("h1", { textContent: title }), el("p", { className: "lead", textContent: lead }),
-      ...build());
+      ...build().filter(Boolean));
     scroller.scrollTop = top;
     if (focused) document.getElementById(focused)?.focus();
   }

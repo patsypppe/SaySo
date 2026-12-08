@@ -27,16 +27,27 @@ import Quartz
 from PyObjCTools import AppHelper
 
 from sayso.actions.ax_front import read_front
-from sayso.actions.ax_search import find_focused_text
-from sayso.actions.ax_tree import find_menu_item, menu_paths, screen_elements
+from sayso.actions.ax_search import find_focused_text, find_text_boxes
+from sayso.actions.ax_tree import (
+    find_elements,
+    find_menu_item,
+    menu_paths,
+    screen_elements,
+    scroll_areas,
+    window_text,
+)
 from sayso.actions.backend_base import BackendError, FileFacts
-from sayso.actions.keys import KEY_CODES, MODIFIER_FLAGS, Shortcut, text_chunks
+from sayso.actions.editor_lines import line_at
+from sayso.actions import mac_extras
+from sayso.actions.keys import KEY_CODES, MODIFIER_FLAGS, Shortcut, text_chunks, utf16_units
 from sayso.actions.visibility import ScreenWindow, in_view
-from sayso.models import AppInfo, FocusedField, FrontDetails, Screen
-from sayso.safety import TEXT_ROLES
+from sayso.models import AppInfo, FocusedField, FrontDetails, Pane, Screen
+from sayso.safety import SECURE_SUBROLE, TEXT_ROLES
 from sayso.voice.hotkey import OWN_EVENT_MARKER
 
 MAIN_THREAD_TIMEOUT_S = 1.0
+FOCUS_WAIT_S = 0.6  # for the cursor to arrive in a box SaySo put it in
+POINTER_SETTLE_S = 0.03  # for macOS to see the pointer in its new place before the scroll
 AX_MESSAGING_TIMEOUT_S = 1.0
 FRONT_TIMEOUT_S = 0.2  # a hint is not worth waiting for
 FIELD_SEARCH_LIMIT_S = 1.5
@@ -49,6 +60,8 @@ OUTLINE_LIMIT_S = 0.4
 OUTLINE_WAKE_SETTLE_S = 0.3
 INSERT_CHECK_S = 0.5
 INSERT_POLL_S = 0.05
+PASTE_CHECK_S = 1.0  # for the field to show the pasted lines
+PASTE_SETTLE_S = 0.3  # before the owner's clipboard is put back
 DOCK_ID = "com.apple.dock"
 MIN_WINDOW_SIDE = 60  # smaller things are badges and toolbars, not windows
 MIN_ALPHA = 0.05
@@ -137,6 +150,60 @@ def _attribute(element: Any, name: str) -> Any:
     return value if error == 0 else None
 
 
+def _frame(element: Any) -> tuple[float, float, float, float] | None:
+    """Where an element is on the screen: x, y, width, height. None if it does not say."""
+    position, size = _attribute(element, "AXPosition"), _attribute(element, "AXSize")
+    if position is None or size is None:
+        return None
+    got_point, point = AS.AXValueGetValue(position, AS.kAXValueCGPointType, None)
+    got_size, dims = AS.AXValueGetValue(size, AS.kAXValueCGSizeType, None)
+    if not (got_point and got_size):
+        return None
+    return (float(point.x), float(point.y), float(dims.width), float(dims.height))
+
+
+_DIALOG_SUBROLES = frozenset({"AXDialog", "AXSystemDialog"})
+MAX_PARENTS = 30
+
+
+def _in_dialog(element: Any) -> bool:
+    """Inside a sheet or dialog, such as a Save panel, where Return confirms it."""
+    current = element
+    for _ in range(MAX_PARENTS):
+        current = _attribute(current, "AXParent")
+        if current is None:
+            return False
+        if _attribute(current, "AXRole") == "AXSheet" or _attribute(current, "AXSubrole") in _DIALOG_SUBROLES:
+            return True
+    return False
+
+
+def _as_field(element: Any) -> FocusedField:
+    error, settable = AS.AXUIElementIsAttributeSettable(element, "AXSelectedText", None)
+    frame = _frame(element)
+    return FocusedField(
+        role=str(_attribute(element, "AXRole") or ""),
+        subrole=str(_attribute(element, "AXSubrole") or ""),
+        settable=error == 0 and bool(settable),
+        handle=element,
+        label=str(_attribute(element, "AXDescription") or _attribute(element, "AXTitle") or ""),
+        placeholder=str(_attribute(element, "AXPlaceholderValue") or ""),
+        area=0.0 if frame is None else float(frame[2] * frame[3]),
+        in_dialog=_in_dialog(element),
+    )
+
+
+def _usable_box(element: Any) -> bool:
+    """A box someone could type into: shown, switched on, editable, never a password box."""
+    if _attribute(element, "AXSubrole") == SECURE_SUBROLE or _attribute(element, "AXEnabled") is False:
+        return False
+    frame = _frame(element)
+    if frame is None or frame[2] < 2 or frame[3] < 2:
+        return False
+    error, settable = AS.AXUIElementIsAttributeSettable(element, "AXValue", None)
+    return error == 0 and bool(settable)
+
+
 def _quick_attribute(element: Any, name: str) -> Any:
     AS.AXUIElementSetMessagingTimeout(element, FRONT_TIMEOUT_S)
     return _attribute(element, name)
@@ -158,6 +225,7 @@ def _post(event: Any) -> None:
 class MacBackend:
     def __init__(self) -> None:
         self._woken: frozenset[int] = frozenset()
+        self._clipboard = mac_extras.ClipboardWatch()
         AS.AXUIElementSetMessagingTimeout(
             AS.AXUIElementCreateSystemWide(), AX_MESSAGING_TIMEOUT_S
         )
@@ -249,6 +317,43 @@ class MacBackend:
         if not _workspace().openURL_(Foundation.NSURL.URLWithString_(url)):
             raise BackendError("the link could not be opened")
 
+    def open_url_in(self, url: str, app: AppInfo) -> None:
+        mac_extras.open_url_in(url, app, _workspace())
+
+    def arrange_window(self, app: AppInfo, place: str) -> None:
+        mac_extras.arrange_window(self._app_root(app), place)
+
+    def switch_desktop(self, direction: str) -> None:
+        self.press(Shortcut("right" if direction == "next" else "left", ("control",)))
+
+    def media_key(self, key: str) -> None:
+        mac_extras.media_key(key, _post)
+
+    def start_clipboard_watch(self) -> None:
+        self._clipboard.start()
+
+    def clipboard_history(self) -> tuple[str, ...]:
+        return self._clipboard.history()
+
+    def set_clipboard(self, text: str) -> None:
+        self._clipboard.put(text)
+
+    def forget_clipboard(self) -> None:
+        self._clipboard.forget()
+
+    def trash(self, path: str) -> str:
+        url = Foundation.NSURL.fileURLWithPath_(path)
+        moved, landed, _ = Foundation.NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_(
+            url, None, None
+        )
+        if not moved or landed is None:
+            raise BackendError("trash")
+        return str(landed.path())
+
+    def reveal(self, path: str) -> None:
+        url = Foundation.NSURL.fileURLWithPath_(path)
+        AppKit.NSWorkspace.sharedWorkspace().activateFileViewerSelectingURLs_([url])
+
     def open_folder(self, path: str, app: AppInfo | None) -> None:
         url = Foundation.NSURL.fileURLWithPath_(path)
         files = Foundation.NSFileManager.defaultManager()
@@ -319,10 +424,27 @@ class MacBackend:
             Quartz.CGEventSetFlags(event, flags)
             _post(event)
 
-    def scroll(self, pixels: int) -> None:
+    def scroll(self, pixels: int, at: tuple[float, float] | None = None) -> None:
         # A negative wheel value moves down the page. It goes to the window under the pointer.
-        _post(
-            Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitPixel, 1, -pixels)
+        event = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitPixel, 1, -pixels)
+        if at is None:
+            _post(event)
+            return
+        # Move the pointer over the area, scroll, and put the pointer back where it was.
+        here = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        Quartz.CGWarpMouseCursorPosition(Quartz.CGPointMake(*at))
+        try:
+            time.sleep(POINTER_SETTLE_S)
+            _post(event)
+        finally:
+            Quartz.CGWarpMouseCursorPosition(here)
+
+    def scroll_panes(self, app: AppInfo) -> tuple[Pane, ...]:
+        window = _attribute(self._app_root(app), "AXFocusedWindow")
+        if window is None:
+            return ()
+        return tuple(
+            scroll_areas(window, _attribute, _frame, deadline=_deadline(TREE_READ_LIMIT_S))
         )
 
     def secure_input(self) -> bool:
@@ -339,16 +461,16 @@ class MacBackend:
             element = self._wait_for_element(root)
         if element is None:
             return None
-        error, settable = AS.AXUIElementIsAttributeSettable(element, "AXSelectedText", None)
-        return FocusedField(
-            role=str(_attribute(element, "AXRole") or ""),
-            subrole=str(_attribute(element, "AXSubrole") or ""),
-            settable=error == 0 and bool(settable),
-            handle=element,
-            label=str(
-                _attribute(element, "AXDescription") or _attribute(element, "AXTitle") or ""
-            ),
+        return _as_field(element)
+
+    def text_boxes(self, app: AppInfo) -> tuple[FocusedField, ...]:
+        window = _attribute(self._app_root(app), "AXFocusedWindow")
+        if window is None:
+            return ()
+        boxes = find_text_boxes(
+            window, _attribute, usable=_usable_box, deadline=_deadline(FIELD_SEARCH_LIMIT_S)
         )
+        return () if boxes is None else tuple(_as_field(box) for box in boxes)
 
     def _focused_element(self, root: Any) -> Any:
         element = _attribute(root, "AXFocusedUIElement")
@@ -378,13 +500,54 @@ class MacBackend:
         give_up_at = time.monotonic() + FIELD_SEARCH_LIMIT_S
         return find_focused_text(window, _attribute, deadline=lambda: time.monotonic() > give_up_at)
 
-    def insert_text(self, field: FocusedField, text: str) -> bool:
-        # Keystrokes, because web-based apps accept an Accessibility insert and ignore it.
-        # They go wherever the cursor is, so it must be in the field that was checked.
+    def _focus(self, field: FocusedField) -> None:
+        """Keys and pastes go wherever the cursor is, so it must be in the field that was checked."""
         if _attribute(field.handle, "AXFocused") is not True:
             AS.AXUIElementSetAttributeValue(field.handle, "AXFocused", True)
+            # Web-based apps such as Claude move the cursor a moment after they are asked.
+            give_up_at = time.monotonic() + FOCUS_WAIT_S
+            while _attribute(field.handle, "AXFocused") is not True and time.monotonic() < give_up_at:
+                time.sleep(INSERT_POLL_S)
         if _attribute(field.handle, "AXFocused") is not True:
             raise BackendError("the cursor is not in the text field")
+
+    def paste_text(self, field: FocusedField, text: str) -> bool:
+        """One paste keeps line breaks and indentation exactly, and an editor cannot re-indent
+        them as it would typed keys. The copy is marked private, so clipboard managers and
+        SaySo's own history skip it, and the owner's clipboard is put back afterwards."""
+        self._focus(field)
+        before = _attribute(field.handle, "AXValue")
+        saved = mac_extras.save_clipboard()
+        try:
+            mac_extras.put_private(text)
+            self.press(Shortcut("v", ("command",)))
+            changed = False
+            give_up_at = time.monotonic() + PASTE_CHECK_S
+            while time.monotonic() < give_up_at:
+                after = _attribute(field.handle, "AXValue")
+                if after is not None and before is not None and str(after) != str(before):
+                    changed = True
+                    break
+                time.sleep(INSERT_POLL_S)
+            # The app reads the clipboard as it handles the paste: give it time before restoring.
+            time.sleep(PASTE_SETTLE_S)
+        finally:
+            mac_extras.restore_clipboard(saved)
+        return changed
+
+    def cursor_line(self, field: FocusedField) -> str | None:
+        if field.subrole == SECURE_SUBROLE:
+            return None
+        value = _attribute(field.handle, "AXValue")
+        span = _attribute(field.handle, "AXSelectedTextRange")
+        if not isinstance(value, str) or span is None:
+            return None
+        ok, (location, _length) = AS.AXValueGetValue(span, AS.kAXValueCFRangeType, None)
+        return line_at(str(value), int(location)) if ok else None
+
+    def insert_text(self, field: FocusedField, text: str) -> bool:
+        # Keystrokes, because web-based apps accept an Accessibility insert and ignore it.
+        self._focus(field)
         before = _attribute(field.handle, "AXValue")
         for number, chunk in enumerate(text_chunks(text)):
             if number and _attribute(field.handle, "AXFocused") is False:
@@ -401,8 +564,12 @@ class MacBackend:
                 return False
             time.sleep(INSERT_POLL_S)
 
+    def type_keys(self, text: str) -> None:
+        for chunk in text_chunks(text):
+            self._type_chunk(chunk)
+
     def _type_chunk(self, chunk: str) -> None:
-        units = len(chunk.encode("utf-16-le")) // 2
+        units = utf16_units(chunk)
         for down in (True, False):
             event = Quartz.CGEventCreateKeyboardEvent(None, 0, down)
             Quartz.CGEventSetFlags(event, 0)  # a held key must not turn text into shortcuts
@@ -450,7 +617,7 @@ class MacBackend:
             raise BackendError("the menu item is not available")
         self.press_element(item)
 
-    def read_screen(self, app: AppInfo, *, fields_only: bool = False) -> Screen:
+    def read_screen(self, app: AppInfo, *, fields_only: bool = False, find: str = "") -> Screen:
         root = self._app_root(app)
         if _attribute(root, "AXFocusedUIElement") is None:
             running = _on_main(lambda: _running(app.bundle_id))
@@ -459,11 +626,27 @@ class MacBackend:
         window = _attribute(root, "AXFocusedWindow")
         if window is None:
             return Screen("", ())
-        elements = screen_elements(
-            window, _attribute, deadline=_deadline(TREE_READ_LIMIT_S),
-            only=TEXT_ROLES if fields_only else (),
-        )
+        deadline = _deadline(TREE_READ_LIMIT_S)
+        if find:
+            elements = find_elements(window, _attribute, find, deadline=deadline)
+        elif fields_only:
+            elements = screen_elements(window, _attribute, deadline=deadline, only=TEXT_ROLES)
+        else:  # what is on screen, so a scroll shows the next part of a long page
+            elements = screen_elements(
+                window, _attribute, deadline=deadline, frame_of=_frame, view=_frame(window)
+            )
         return Screen(str(_attribute(window, "AXTitle") or ""), tuple(elements))
+
+    def read_text(self, app: AppInfo, limit: int) -> str:
+        root = self._app_root(app)
+        if _attribute(root, "AXFocusedUIElement") is None:
+            running = _on_main(lambda: _running(app.bundle_id))
+            if running and self._wake(running[0].processIdentifier(), root):
+                time.sleep(WAKE_SETTLE_S)
+        window = _attribute(root, "AXFocusedWindow")
+        if window is None:
+            return ""
+        return window_text(window, _attribute, deadline=_deadline(TREE_READ_LIMIT_S), limit=limit)
 
     def press_element(self, handle: object) -> None:
         if _attribute(handle, "AXSubrole") == "AXSecureTextField":

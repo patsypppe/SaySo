@@ -36,3 +36,29 @@ def find_focused_text[T](
         if isinstance(children, Iterable):
             stack.extend(children)
     return found[0] if found else None
+
+
+def find_text_boxes[T](
+    root: T,
+    attribute: Callable[[T, str], object],
+    *,
+    usable: Callable[[T], bool],
+    max_elements: int = MAX_ELEMENTS,
+    deadline: Callable[[], bool],
+) -> list[T] | None:
+    """Every text box under `root` that `usable` accepts. None if the search could not
+    finish: a partial search could miss a second box and pick the wrong one."""
+    found: list[T] = []
+    stack: list[T] = [root]
+    seen = 0
+    while stack:
+        if seen >= max_elements or deadline():
+            return None
+        element = stack.pop()
+        seen += 1
+        if attribute(element, "AXRole") in TEXT_ROLES and usable(element):
+            found.append(element)
+        children = attribute(element, "AXChildren")
+        if isinstance(children, Iterable):
+            stack.extend(children)
+    return found

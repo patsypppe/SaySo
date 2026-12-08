@@ -1,10 +1,13 @@
 """A Mac that only writes down what it was asked to do. For tests and scoring."""
 
+import os
+import tempfile
+from dataclasses import replace
 from collections.abc import Mapping, Sequence
 
 from sayso.actions.backend_base import FileFacts
 from sayso.actions.keys import Shortcut
-from sayso.models import AppInfo, FocusedField, FrontDetails, Screen
+from sayso.models import AppInfo, FocusedField, FrontDetails, Pane, Screen
 
 
 class PretendMac:
@@ -24,6 +27,7 @@ class PretendMac:
         control: bool = True,
         secure: bool = False,
         field: FocusedField | None = None,
+        fields: Sequence[FocusedField | None] = (),
         insert_ok: bool = True,
         activate_works: bool = True,
         force_works: bool = True,
@@ -38,10 +42,23 @@ class PretendMac:
         dock_shows: bool = True,
         facts: Mapping[str, FileFacts] | None = None,
         default_apps: Mapping[str, AppInfo] | None = None,
+        panes: Sequence[Pane] = (),
+        text: str = "",
+        clips: Sequence[str] = (),
+        box: FocusedField | None = None,
+        boxes: tuple[FocusedField, ...] = (),
+        line: str | None = None,
     ) -> None:
+        self._line = line
         self.front = front
+        self._boxes = boxes or ((box,) if box is not None else ())
+        self.typed_into: FocusedField | None = None
         self._menus = list(menus)
         self._screen = screen or Screen("", ())
+        self._panes = tuple(panes)
+        self._text = text
+        self._clips = list(clips)
+        self._trash_dir: str | None = None
         self._details = details or FrontDetails()
         self._in_view = in_view
         self._dock_shows = dock_shows
@@ -54,6 +71,7 @@ class PretendMac:
         self._control = control
         self._secure = secure
         self._field = field
+        self._fields = list(fields)  # one per focused_field() call, then `field` again
         self._insert_ok = insert_ok
         self._activate_works = activate_works
         self._force_works = force_works
@@ -143,17 +161,70 @@ class PretendMac:
     def press(self, shortcut: Shortcut) -> None:
         self._call("press", shortcut)
 
-    def scroll(self, pixels: int) -> None:
-        self._call("scroll", pixels)
+    def open_url_in(self, url: str, app: AppInfo) -> None:
+        self._call("open_url_in", (url, app.bundle_id))
+
+    def arrange_window(self, app: AppInfo, place: str) -> None:
+        self._call("arrange_window", place)
+
+    def switch_desktop(self, direction: str) -> None:
+        self._call("switch_desktop", direction)
+
+    def media_key(self, key: str) -> None:
+        self._call("media_key", key)
+
+    def clipboard_history(self) -> tuple[str, ...]:
+        return tuple(self._clips)
+
+    def set_clipboard(self, text: str) -> None:
+        self._call("set_clipboard", text)
+        self._clips = [text, *(clip for clip in self._clips if clip != text)]
+
+    def forget_clipboard(self) -> None:
+        self._clips = []
+
+    def trash(self, path: str) -> str:
+        """Moves it into a folder of its own, like the real Trash, so it can be put back."""
+        self._call("trash", path)
+        if self._trash_dir is None:
+            self._trash_dir = tempfile.mkdtemp(prefix="pretend-trash-")
+        landed = os.path.join(self._trash_dir, f"{len(os.listdir(self._trash_dir))} {os.path.basename(path)}")
+        os.rename(path, landed)
+        return landed
+
+    def reveal(self, path: str) -> None:
+        self._call("reveal", path)
+
+    def scroll(self, pixels: int, at: tuple[float, float] | None = None) -> None:
+        self._call("scroll", pixels if at is None else (pixels, at))
+
+    def scroll_panes(self, app: AppInfo) -> tuple[Pane, ...]:
+        return self._panes
 
     def secure_input(self) -> bool:
         return self._secure
 
     def focused_field(self, app: AppInfo) -> FocusedField | None:
-        return self._field
+        return self._fields.pop(0) if self._fields else self._field
+
+    def text_boxes(self, app: AppInfo) -> tuple[FocusedField, ...]:
+        self._call("text_boxes", app.bundle_id)
+        return self._boxes
+
+    def cursor_line(self, field: FocusedField) -> str | None:
+        return self._line
+
+    def type_keys(self, text: str) -> None:
+        self._call("type_keys", text)
 
     def insert_text(self, field: FocusedField, text: str) -> bool:
+        self.typed_into = field
         self._call("insert_text", text)
+        return self._insert_ok
+
+    def paste_text(self, field: FocusedField, text: str) -> bool:
+        self.typed_into = field
+        self._call("paste_text", text)
         return self._insert_ok
 
     def front_details(self, app: AppInfo, *, outline: bool = False) -> FrontDetails:
@@ -169,8 +240,17 @@ class PretendMac:
     def choose_menu(self, app: AppInfo, path: tuple[str, ...]) -> None:
         self._call("choose_menu", path)
 
-    def read_screen(self, app: AppInfo, *, fields_only: bool = False) -> Screen:
-        return self._screen
+    def read_screen(self, app: AppInfo, *, fields_only: bool = False, find: str = "") -> Screen:
+        if not find:
+            return self._screen
+        words = find.casefold().split()
+        found = tuple(
+            e for e in self._screen.elements if any(w in f"{e.label} {e.value}".casefold() for w in words)
+        )
+        return replace(self._screen, elements=found)
+
+    def read_text(self, app: AppInfo, limit: int) -> str:
+        return self._text[:limit]
 
     def press_element(self, handle: object) -> None:
         self._call("press_element", handle)

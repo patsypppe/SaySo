@@ -12,6 +12,7 @@ dependencies = [
     "pyobjc-framework-applicationservices==13.1 ; sys_platform == 'darwin'",
     "pyobjc-framework-avfoundation==13.1 ; sys_platform == 'darwin'",
     "pyobjc-framework-cocoa==13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-eventkit==13.1 ; sys_platform == 'darwin'",
     "pyobjc-framework-quartz==13.1 ; sys_platform == 'darwin'",
     "pyobjc-framework-speech==13.1 ; sys_platform == 'darwin'",
     "pyobjc-framework-webkit==13.1 ; sys_platform == 'darwin'",

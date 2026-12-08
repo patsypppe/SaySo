@@ -44,10 +44,10 @@ def test_spec_defaults():
     assert (c.agent_model, c.agent_effort, c.agent_max_tool_calls) == (
         "claude-haiku-5-5",
         "low",
-        15,
+        30,
     )
     assert (c.max_recording_s, c.speech_timeout_s, c.language) == (30, 2, "en-US")
-    assert (c.agent_command_timeout_s, c.agent_request_timeout_s) == (60, 15)
+    assert (c.agent_command_timeout_s, c.agent_request_timeout_s) == (120, 15)
     assert (c.app_front_timeout_s, c.app_quit_timeout_s) == (10, 5)
     assert dict(c.aliases) == {"chrome": "Google Chrome"}
     assert [(s.id, s.names, s.url) for s in c.sites] == [

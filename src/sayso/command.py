@@ -3,6 +3,7 @@
 Runs on the action thread and holds no locks.
 """
 
+import functools
 import json
 import time
 from collections.abc import Callable
@@ -25,31 +26,41 @@ from sayso.brain.clarify import (
 )
 from sayso.brain.apps import normalize_name
 from sayso.brain.files import DiskFiles, inside
+from sayso.brain.places import DiskPlaces
+from sayso.brain.code_brief import code_brief
+from sayso.brain.project import project_root
 from sayso.brain.followups import is_other_one, wants_nothing
 from sayso.brain.hints import may_read_front, screen_hints, speech_notes
 from sayso.brain.lessons import Corrections, corrected, derive, parse_correction
 from sayso.brain.literal import find_dictation, may_send, unsure_in
 from sayso.brain.mail import find_draft, find_fill
-from sayso.brain.memory import Memory
+from sayso.brain.memory import Memory, Turn
 from sayso.brain.router import RouteContext, route
+from sayso.brain.routines import parse_forget, parse_save
 from sayso.brain.thing import Thing, thing_from, thing_line
-from sayso.brain.tools import TOOLS
+from sayso.brain.tools import CODE_TOOLS
 from sayso.clock import SystemClock
-from sayso.models import Action, ActionName, AppInfo, Choice, RouteResult, ScreenElement
-from sayso.safety import TERMINAL_IDS
+from sayso.models import FILE_ACTIONS, FILE_CHANGES, Action, ActionName, AppInfo, Choice, RouteResult, ScreenElement
+from sayso.brain.code_mode import CodeMode, parse_toggle
+from sayso.extras import Extras, ExtraReply
+from sayso.storage.snippets import SnippetStore
+from sayso.policy import is_editor
+from sayso.safety import PROTECTED_IDS, TERMINAL_IDS, sanitize_text
 from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
 from sayso.storage.history import HistoryStore, Tokens, UsageMeter
 from sayso.storage.lessons import Lesson, LessonStore
+from sayso.storage.routines import MAX_STEPS, Routine, RoutineError, RoutineStore, checked, key_of
 from sayso.voice.heard import Heard
 
 NOT_SUPPORTED = "Not supported yet. Only the fixed commands work so far."
 NOTICE_ACTION_ERROR = "Something went wrong while doing that."
+NOTICE_STALE_APP = "SaySo was updated while it was open. Quit SaySo and open it again."
 NOTHING_RAN = "Stopped. Nothing had run yet."
 NOTHING_DONE = "OK, nothing done."
 GONE = "That is no longer there, so nothing was done."
 WORDS_NOT_SAVED = "(words not saved)"
-TOOL_NAMES = frozenset(tool["function"]["name"] for tool in TOOLS)
+TOOL_NAMES = frozenset(tool["function"]["name"] for tool in CODE_TOOLS)
 # What a command re-run after a correction may do.
 OPENING = frozenset({
     ActionName.OPEN_APP, ActionName.SWITCH_APP, ActionName.OPEN_SITE, ActionName.OPEN_FOLDER,
@@ -101,6 +112,7 @@ def context_from(
             default_browser=backend.default_browser(),
             folders=config.folders,
             files=DiskFiles(lambda: config.folders, SystemClock()),
+            places=DiskPlaces(lambda: config.folders, SystemClock()),
             running=tuple(app.name for app in running),
         )
 
@@ -130,6 +142,34 @@ def decide(speech: Heard, context: RouteContext) -> tuple[RouteResult, str]:
     return replace(found, note=f'heard "{speech.text}"'), "matched_alternative"
 
 
+_FILE_STEPS = frozenset(phrase(Action(name)) for name in FILE_ACTIONS)
+_FILE_CHANGE_STEPS = frozenset(phrase(Action(name)) for name in FILE_CHANGES)
+
+
+def project_reader(backend: ActionBackend, front: AppInfo) -> Callable[[], str]:
+    """The project open in the editor in front, read from its window once, when first asked."""
+
+    @functools.cache
+    def read() -> str:
+        try:
+            details = backend.front_details(front)
+        except BackendError:
+            return ""
+        return project_root(details.document, details.title)
+
+    return read
+
+
+def _after_files(last: Turn | None, latest: str) -> dict[str, object]:
+    """Right after a file command, "it" means its item and "undo that" takes the change back."""
+    if last is None or not last.ok or not last.did:
+        return {}
+    return {
+        "last_item": latest if last.did[-1] in _FILE_STEPS else "",
+        "file_undo": last.did[-1] in _FILE_CHANGE_STEPS,
+    }
+
+
 def _with_note(text: str, note: str) -> str:
     if not note:
         return text
@@ -148,6 +188,10 @@ class CommandRunner:
     questions: Questions | None = None
     lessons: LessonStore | None = None
     corrections: Corrections | None = None
+    routines: RoutineStore | None = None
+    code_mode: CodeMode = field(default_factory=CodeMode)
+    extras: Extras | None = None
+    snippets: SnippetStore | None = None
 
     def run(
         self,
@@ -221,6 +265,22 @@ class CommandRunner:
             return CommandOutcome(
                 "result", NOTHING_DONE, replace(self._trace(context, "nothing"), result="ok")
             )
+        if (asked_routine := self._routine_request(request_id, heard, context)) is not None:
+            return asked_routine
+        if (switched := self._code_mode_request(request_id, heard, context)) is not None:
+            return switched
+        if agent_on and self.code_mode.is_on(self.executor.config.code_mode):
+            # Code Mode: no fixed phrases at all. The assistant decides, briefed for coding.
+            self.log.log(request_id, "route", status="code_mode")
+            return self._run_agent(
+                request_id, speech, context, token, self._trace(context, "code_mode"),
+                starting=starting, since_release_ms=since_release_ms, thinking=thinking, code=True,
+            )
+        if self.extras is not None and (extra := self.extras.handle(request_id, heard, context)):
+            return self._extra(
+                request_id, heard, context, token, extra,
+                starting=starting, since_release_ms=since_release_ms,
+            )
         learned = ""
         if (meant := parse_correction(heard)) is not None:
             lesson, previous = self._learn(request_id, meant, context)
@@ -263,12 +323,117 @@ class CommandRunner:
 
     def _context(self) -> RouteContext:
         context = self.context()
+        config = self.executor.config
+        context = replace(
+            context,
+            terminal_typing=config.allow_terminal_typing,
+        )
+        if context.front_app is not None and is_editor(context.front_app) and may_read_front(context.front_app, config):
+            context = replace(context, project=project_reader(self.executor.backend, context.front_app))
+        if self.snippets is not None:
+            context = replace(context, snippets=self.snippets.by_name())
         if self.memory is not None:
-            context = replace(context, last=self.memory.last())
+            last = self.memory.last()
+            context = replace(context, last=last, **_after_files(last, self.executor.files.latest))
+        if self.routines is not None:
+            context = replace(
+                context,
+                routines={key_of(item.name): item for item in self.routines.all()},
+            )
         if self.lessons is None:
             return context
         taught = {normalize_name(item.heard): item for item in self.lessons.all()}
         return replace(context, lessons=taught)
+
+    def _extra(
+        self,
+        request_id: str,
+        heard: str,
+        context: RouteContext,
+        token: CancelToken,
+        extra: ExtraReply,
+        *,
+        starting: Callable[[str], bool],
+        since_release_ms: Callable[[], int],
+    ) -> CommandOutcome | None:
+        trace = self._trace(context, extra.route)
+        self.log.log(request_id, "route", status=extra.route)
+        if extra.actions:
+            return self._run_actions(
+                request_id, heard, context, token, trace, extra.actions, "",
+                starting=starting, since_release_ms=since_release_ms,
+            )
+        done = "ok" if extra.kind == "result" else "refused"
+        return CommandOutcome(extra.kind, extra.text, replace(trace, result=done))
+
+    def _code_mode_request(
+        self, request_id: str, heard: str, context: RouteContext
+    ) -> CommandOutcome | None:
+        """"code mode on" and "code mode off" for the rest of this session."""
+        on = parse_toggle(" ".join(heard.casefold().split()).strip(" .!?,"))
+        if on is None:
+            return None
+        self.code_mode.set(on)
+        self.log.log(request_id, "code_mode", status="on" if on else "off")
+        if not on:
+            text = "Code Mode is off. SaySo's own phrases work again."
+        elif self.agent is None or not self.executor.config.agent_enabled:
+            text = "Code Mode is on, but it needs the assistant. Switch it on in Settings."
+        else:
+            text = "Code Mode is on. Everything you say goes to the assistant until “code mode off”."
+        return CommandOutcome("result", text, replace(self._trace(context, "code_mode"), result="ok"))
+
+    def _routine_request(
+        self, request_id: str, heard: str, context: RouteContext
+    ) -> CommandOutcome | None:
+        """"save this setup as X" and "forget the X routine". None for anything else."""
+        if self.routines is None:
+            return None
+        trace = self._trace(context, "routine")
+        if (name := parse_save(heard)) is not None:
+            return self._save_routine(request_id, name, context, trace)
+        if (name := parse_forget(heard)) is not None:
+            return self._forget_routine(name, trace)
+        return None
+
+    def _save_routine(
+        self, request_id: str, name: str, context: RouteContext, trace: CommandTrace
+    ) -> CommandOutcome:
+        assert self.routines is not None
+        refused = replace(trace, result="refused")
+        plain = replace(context, routines={})
+        steps: list[str] = []
+        names: list[str] = []
+        for app in self.executor.backend.running_apps():
+            step = f"open {app.name.casefold()}"
+            found = route(step, plain, fuzzy=False)
+            same = found.status == "matched" and [a.args.get("bundle_id") for a in found.actions] == [
+                app.bundle_id
+            ]
+            if app.bundle_id in PROTECTED_IDS or not same or step in steps:
+                continue
+            steps.append(step)
+            names.append(app.name)
+        if not steps:
+            return CommandOutcome("notice", "No other apps are open to save.", refused)
+        try:
+            routine = checked(Routine(name, tuple(steps[:MAX_STEPS])))
+        except RoutineError as error:
+            return CommandOutcome("notice", str(error), refused)
+        if not self.routines.add(routine):
+            return CommandOutcome("notice", "The routine could not be saved.", refused)
+        self.log.log(request_id, "routine_saved", count=len(routine.steps))
+        text = f"Saved “{routine.name}”: {', '.join(names[:MAX_STEPS])}."
+        return CommandOutcome("result", text, replace(trace, result="ok"))
+
+    def _forget_routine(self, name: str, trace: CommandTrace) -> CommandOutcome:
+        assert self.routines is not None
+        known = any(key_of(item.name) == key_of(name) for item in self.routines.all())
+        if not known:
+            return CommandOutcome("notice", f"No routine is called “{name}”.", replace(trace, result="failed"))
+        if not self.routines.remove(name):
+            return CommandOutcome("notice", "The routine could not be removed.", replace(trace, result="failed"))
+        return CommandOutcome("result", f"Forgot “{name}”.", replace(trace, result="ok"))
 
     def _learn(
         self, request_id: str, meant: str, context: RouteContext
@@ -374,9 +539,12 @@ class CommandRunner:
             subject = next((a.args["name"] for a in actions if a.name in NAMED and "name" in a.args), "")
             drafted = str(ActionName.COMPOSE_MAIL) in names
             browser = context.default_browser
+            typed_now = [a.args["text"] for a in actions if a.name is ActionName.TYPE_TEXT]
             self._remember(
                 heard, context, did, ok=True, typed=any(name in TYPING for name in names),
                 subject=subject, app_id=browser.bundle_id if drafted and browser else "",
+                edits=sum(name in EDITS for name in names),
+                typed_text=sanitize_text(typed_now[-1]) if typed_now else "",
             )
         if outcome is None:
             return None
@@ -424,13 +592,15 @@ class CommandRunner:
         thing: str = "",
         subject: str = "",
         app_id: str = "",  # the app to follow up in, when it is not the one that was in front
+        edits: int = 0,
+        typed_text: str = "",
     ) -> None:
         if self.memory is not None:
             front = context.front_app
             self.memory.add(
                 heard, front.name if front else "unknown", tuple(did), ok, asked,
                 app_id=app_id or (front.bundle_id if front else ""), typed=typed, thing=thing,
-                subject=subject,
+                subject=subject, edits=edits, typed_text=typed_text,
             )
 
     def _run_agent(
@@ -444,15 +614,19 @@ class CommandRunner:
         starting: Callable[[str], bool],
         since_release_ms: Callable[[], int],
         thinking: Callable[[], bool],
+        code: bool = False,
     ) -> CommandOutcome | None:
         assert self.agent is not None
         heard = speech.text
+        project = context.project() if code else ""
         taught = tuple(context.lessons.values())
         hints, thing, controls = self._front_context(request_id, context.front_app)
         dictation = find_dictation(heard)
         dictated = dictation.text if dictation and dictation.text else None
         rules = TurnRules(
-            dictated=dictated,
+            # In Code Mode "type snake case user name" types user_name: the spoken words are
+            # code to convert, so they need not be typed exactly.
+            dictated=None if code else dictated,
             may_send=may_send(heard),
             hold_send=unsure_in(dictated, tuple(item.word for item in speech.unsure)),
         )
@@ -460,6 +634,7 @@ class CommandRunner:
             self.executor.backend, self.executor, context.apps, dict(context.aliases), taught,
             rules, context.files, context.prefer,
             controls, context.front_app.bundle_id if context.front_app else "", thing.secret,
+            project=project,
         )
 
         did: list[str] = []
@@ -488,8 +663,9 @@ class CommandRunner:
             earlier="" if self.memory is None else self.memory.summary(),
             folders=tuple(folder.name for folder in self.executor.config.folders),
             notes=speech_notes(speech, taught),
-            hints=_dictation_note(dictated) + hints,
+            hints=("" if code else _dictation_note(dictated)) + hints,
             running=context.running,
+            code=code_brief(project, run_blocked=self.executor.config.block_code_run) if code else "",
         )
         if outcome is None:
             return None
@@ -508,6 +684,8 @@ class CommandRunner:
         self._remember(
             heard, context, did, ok=outcome.ok or held, asked=asked, typed=typed,
             thing=thing_line(thing), app_id=where,
+            edits=sum(name in EDITS for name in names),
+            typed_text=sanitize_text(actions.last_typed) if typed else "",
         )
         result = "ok" if outcome.ok else "asked" if asked else "failed"
         trace = replace(trace, did=tuple(names), result=result, asked=asked)
@@ -525,6 +703,14 @@ TYPING = frozenset(
     str(name)
     for name in (
         ActionName.TYPE_TEXT, ActionName.COMPOSE_MAIL, ActionName.FILL_FIELD, ActionName.PASTE,
+    )
+)
+# Actions that change text, so "undo everything" knows how many undos to press.
+EDITS = frozenset(
+    str(name)
+    for name in (
+        ActionName.TYPE_TEXT, ActionName.PASTE, ActionName.CUT, ActionName.NEW_LINE,
+        ActionName.FILL_FIELD, ActionName.DELETE_TYPED,
     )
 )
 NAMED = frozenset({ActionName.OPEN_APP, ActionName.SWITCH_APP, ActionName.OPEN_FILE, ActionName.OPEN_FOLDER})
@@ -546,6 +732,8 @@ def _also(outcome: CommandOutcome | None, learned: str) -> CommandOutcome | None
 def _still_there(action: Action, context: RouteContext) -> bool:
     """A choice was built a moment ago: its target must still be known."""
     args = action.args
+    if action.name in FILE_ACTIONS:
+        return True  # every path is checked again, against the saved folders, when it runs
     if action.name is ActionName.OPEN_FILE:
         return any(f.path == args.get("folder") for f in context.folders) and inside(
             args.get("path", ""), args.get("folder", "")

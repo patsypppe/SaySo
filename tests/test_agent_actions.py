@@ -113,7 +113,7 @@ def test_quit_finder_is_refused() -> None:
 def test_type_text_uses_the_typing_rules() -> None:
     backend = FakeBackend(front=NOTES, field=TEXT)
     assert make(backend).run("type_text", {"text": "a\nb"}).ok
-    assert backend.calls_to("insert_text") == ["a b"]
+    assert backend.calls_to("paste_text") == ["a\nb"]  # several lines keep their line breaks
     for blocked in (
         FakeBackend(front=NOTES, field=SECRET),
         FakeBackend(front=TERMINAL, field=TEXT),

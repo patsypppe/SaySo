@@ -33,6 +33,8 @@ class Turn:
     typed: bool = False  # words were typed in that app
     thing: str = ""  # the file and project in front, as a short phrase
     subject: str = ""  # the name acted on: a file, app or folder, never typed text
+    edits: int = 0  # how many separate changes to text it made, for "undo everything"
+    typed_text: str = ""  # the words typed, kept here only so they can be taken back; never sent on
 
 
 class Memory:
@@ -52,11 +54,14 @@ class Memory:
         typed: bool = False,
         thing: str = "",
         subject: str = "",
+        edits: int = 0,
+        typed_text: str = "",
     ) -> None:
         now = self._clock.monotonic()
         turn = Turn(
             said[:MAX_WORDS_CHARS], app, did, ok, now, asked[:MAX_WORDS_CHARS], app_id, typed,
             thing[:MAX_WORDS_CHARS], subject[:MAX_WORDS_CHARS],
+            edits, typed_text,
         )
         self._turns = (*self._recent(), turn)[-KEEP:]
 

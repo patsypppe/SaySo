@@ -7,6 +7,7 @@ or anything the model wrote beyond "Done."
 import re
 from typing import Protocol
 
+from sayso.actions.describe import SPOKEN_FILE_RESULTS
 from sayso.command import CommandOutcome
 
 MAX_SPEAK_S = 6.0  # listening starts again after this, however long the voice runs
@@ -16,6 +17,13 @@ ASKED = "Choose one on screen."
 REFUSED = "I can't do that."
 FAILED = "That didn't work."
 DONE = "Done."
+SPOKEN_EXTRAS = {  # never the event or reminder words
+    "event_added": "Added to your calendar.",
+    "reminder_added": "Added to Reminders.",
+    "event_undo": "Removed.",
+    "reminder_undo": "Removed.",
+    "clock_timer": "Timer started in Clock.",
+}
 _NOTES = re.compile(r"\s*\([^)]*\)")  # "(heard "x")" and "(1,234 tokens)"
 
 
@@ -54,6 +62,10 @@ def spoken_text(outcome: CommandOutcome | None, *, secure: bool) -> str | None:
         return REFUSED
     if outcome.kind == "notice":
         return FAILED
+    if trace.route in SPOKEN_EXTRAS:
+        return SPOKEN_EXTRAS[trace.route]
+    if trace.did and trace.did[-1] in SPOKEN_FILE_RESULTS:
+        return SPOKEN_FILE_RESULTS[trace.did[-1]]  # never the file names
     if trace.route.startswith("matched"):
         if outcome.text.startswith("Opened a draft"):
             return "Opened a draft. Not sent."  # never the address

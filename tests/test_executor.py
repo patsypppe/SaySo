@@ -186,7 +186,7 @@ def typing(text: str = "hello", app: AppInfo = NOTES) -> Action:
 
 def test_type_inserts_sanitized_text_and_is_verified() -> None:
     backend = FakeBackend(front=NOTES, field=FIELD)
-    assert run(backend, typing("a\nb\x00")) == ActionResult("verified")
+    assert run(backend, typing("a b\x00")) == ActionResult("verified")
     assert backend.calls_to("insert_text") == ["a b"]
 
 

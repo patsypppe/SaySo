@@ -50,8 +50,8 @@ def test_a_label_with_a_path_is_answered_by_its_name() -> None:
 
 
 def test_the_question_numbers_the_choices() -> None:
-    assert question_text(CHOICES[:2]) == "Which one? 1 Claude · 2 Clock. Say a number."
-    assert question_text(CHOICES[:1], "Close which?") == "Close which? 1 Claude. Say a number."
+    assert question_text(CHOICES[:2]) == "Which one?\n1. Claude\n2. Clock\nSay a number, or “cancel”."
+    assert question_text(CHOICES[:1], "Close which?").startswith("Close which?\n1. Claude\n")
 
 
 def test_a_question_is_answered_once_and_not_after_a_minute() -> None:

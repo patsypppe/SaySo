@@ -46,6 +46,32 @@ class ActionName(StrEnum):
     CLOSE_WINDOW = "close_window"
     NEW_WINDOW = "new_window"
     NEW_LINE = "new_line"
+    DELETE_TYPED = "delete_typed"
+    PRESS_RETURN = "press_return"  # only in a terminal, only when the owner switched typing on
+    ARRANGE_WINDOW = "arrange_window"  # the front window: a half of the screen, fill, full screen
+    SWITCH_DESKTOP = "switch_desktop"
+    MEDIA_KEY = "media_key"  # play or pause, next, previous, volume, mute
+    PASTE_EARLIER = "paste_earlier"  # an earlier copy, from the in-memory clipboard history
+    # Files and folders, only inside the owner's saved folders. Nothing is ever deleted for good.
+    MAKE_FOLDER = "make_folder"
+    MAKE_FILE = "make_file"
+    RENAME_ITEM = "rename_item"
+    MOVE_ITEM = "move_item"
+    DUPLICATE_ITEM = "duplicate_item"
+    TRASH_ITEM = "trash_item"
+    REVEAL_ITEM = "reveal_item"
+    LIST_FOLDER = "list_folder"
+    COPY_PATH = "copy_path"
+    UNDO_FILE_CHANGE = "undo_file_change"
+
+
+FILE_ACTIONS = frozenset({
+    ActionName.MAKE_FOLDER, ActionName.MAKE_FILE, ActionName.RENAME_ITEM, ActionName.MOVE_ITEM,
+    ActionName.DUPLICATE_ITEM, ActionName.TRASH_ITEM, ActionName.REVEAL_ITEM,
+    ActionName.LIST_FOLDER, ActionName.COPY_PATH, ActionName.UNDO_FILE_CHANGE,
+})  # fmt: skip
+# The ones "undo that" can take back.
+FILE_CHANGES = FILE_ACTIONS - {ActionName.REVEAL_ITEM, ActionName.LIST_FOLDER, ActionName.COPY_PATH}
 
 
 def _check_status(status: object, allowed: object) -> None:
@@ -122,6 +148,27 @@ class FocusedField:
     settable: bool
     handle: object = field(default=None, compare=False, repr=False)
     label: str = ""  # the field's accessible name, used to spot terminals
+    placeholder: str = ""  # the grey hint shown in an empty box, such as "Write your prompt"
+    area: float = 0.0  # on screen, in square points: a message box is bigger than a search box
+    in_dialog: bool = False  # inside a dialog or sheet, such as a Save panel: Return confirms it
+
+
+@dataclass(frozen=True)
+class Pane:
+    """A scrollable part of the front window, in screen points."""
+
+    x: float
+    y: float
+    width: float
+    height: float
+
+    @property
+    def center(self) -> tuple[float, float]:
+        return (self.x + self.width / 2, self.y + self.height / 2)
+
+    @property
+    def area(self) -> float:
+        return self.width * self.height
 
 
 @dataclass(frozen=True)

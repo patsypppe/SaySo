@@ -12,7 +12,6 @@ import rumps.rumps
 
 from sayso.controller import State, UiUpdate
 from sayso.storage.history import Tokens
-from sayso.ui.token_text import menu_title, meter_line
 from sayso.ui.permissions import (
     ACTION_ALLOW,
     Feature,
@@ -22,6 +21,7 @@ from sayso.ui.permissions import (
     disabled_features,
 )
 from sayso.ui.permissions_mac import MacPermissions
+from sayso.ui.token_text import menu_title, meter_line
 
 NAME = "SaySo"
 ICON = Path(__file__).parent / "assets" / "menubar.png"
@@ -80,6 +80,8 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         open_settings: Callable[[], None],
         usage: Callable[[], tuple[Tokens, Tokens]] = lambda: (Tokens(), Tokens()),
         token_mode: Callable[[], str] = lambda: "off",
+        code_mode: Callable[[], bool] | None = None,
+        set_code_mode: Callable[[bool], None] = lambda on: None,
     ) -> None:
         super().__init__(
             NAME,
@@ -105,6 +107,9 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         self._last_heard = rumps.MenuItem("Last heard: nothing yet")
         self._last = rumps.MenuItem("Last result: nothing yet")
         self._permission_menu = rumps.MenuItem("Permissions")
+        self._code_mode = code_mode
+        self._set_code_mode = set_code_mode
+        self._code_item = rumps.MenuItem("Code Mode", callback=self._toggle_code_mode)
         settings = rumps.MenuItem("Settings…", callback=self._settings, key=",")
         self.menu = [
             self._status,
@@ -112,6 +117,7 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
             self._last,
             self._tokens,
             None,
+            *([self._code_item] if code_mode is not None else []),
             self._permission_menu,
             settings,
             rumps.MenuItem("Open logs", callback=self._open_logs),
@@ -120,6 +126,7 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         ]
         self.refresh_permissions()
         self.show_tokens(*self._usage())
+        self._show_code_mode()
         self._refresh_timer = rumps.Timer(lambda _timer: self._tick(), REFRESH_S)
         self._refresh_timer.start()
 
@@ -151,7 +158,18 @@ class MenuBarApp(rumps.App):  # type: ignore[misc]
         self._tokens.title = meter_line(today, total)
         self.title = menu_title(self._glyph, self._today, self._token_mode())
 
+    def _toggle_code_mode(self, _item: object) -> None:
+        """On or off until SaySo quits; it still works only while a code editor is in front."""
+        if self._code_mode is not None:
+            self._set_code_mode(not self._code_mode())
+            self._show_code_mode()
+
+    def _show_code_mode(self) -> None:
+        if self._code_mode is not None:
+            self._code_item.state = int(self._code_mode())
+
     def _tick(self) -> None:
+        self._show_code_mode()  # "code mode on" by voice changes it too
         self.refresh_permissions()
         self.show_tokens(*self._usage())  # also rolls over at midnight
 

@@ -8,12 +8,14 @@ import re
 from dataclasses import dataclass
 
 AMOUNTS = ("page", "little", "more", "edge")
+PANES = ("sidebar", "left", "right", "main", "top", "bottom")
 
 
 @dataclass(frozen=True)
 class Scroll:
     direction: str  # "up" or "down"
     amount: str  # one of AMOUNTS
+    pane: str = ""  # a named part of the window, such as "sidebar"; empty means under the pointer
 
 
 _LEAD = re.compile(
@@ -23,10 +25,18 @@ _LEAD = re.compile(
 _HEAD = re.compile(
     r"^(?P<head>keep scrolling|scroll(?:ing)?|(?:go|jump|move|take me)(?: all the way)?|page)\b"
 )
+_IN = r"(?:(?:in|on|inside|of) )?(?:the )?"
 # Longest phrases first. Each is removed once found and adds its meaning.
 _WORDS: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = tuple(
     (re.compile(rf"\b(?:{pattern})\b"), frozenset(tags.split()))
     for pattern, tags in (
+        (_IN + r"(?:side ?bar|side (?:pane|panel))", "pane_sidebar"),
+        (_IN + r"left (?:pane|panel|side|column|sidebar)", "pane_left"),
+        (_IN + r"right (?:pane|panel|side|column|sidebar)", "pane_right"),
+        (_IN + r"(?:main|centre|center|middle) (?:area|pane|panel|window|content|part|section)"
+         r"|" + _IN + r"content(?: area| pane)?", "pane_main"),
+        (_IN + r"(?:top|upper) (?:pane|panel|half|section)", "pane_top"),
+        (_IN + r"(?:bottom|lower) (?:pane|panel|half|section)", "pane_bottom"),
         (r"(?:to )?(?:the )?(?:very )?(?:bottom|end)(?: of the page)?", "edge down"),
         (r"(?:to )?(?:the )?(?:very )?(?:top|beginning|start)(?: of the page)?", "edge up"),
         (r"all the way", "edge"),
@@ -52,8 +62,11 @@ def parse_scroll(text: str) -> Scroll | None:
         rest, count = pattern.subn(" ", rest)
         if count:
             tags |= meaning
-    if rest.strip() or {"up", "down"} <= tags:
+    panes = [tag.removeprefix("pane_") for tag in tags if tag.startswith("pane_")]
+    if rest.strip() or {"up", "down"} <= tags or len(panes) > 1:
         return None
+    if panes and not tags & {"up", "down"}:
+        return None  # "scroll the sidebar" does not say which way
     kind = head["head"]
     if kind == "page":
         valid = bool(tags) and tags <= {"up", "down"}  # "page down", nothing else
@@ -64,4 +77,4 @@ def parse_scroll(text: str) -> Scroll | None:
     if not valid:
         return None
     amount = next((a for a in ("edge", "little", "more") if a in tags), "page")
-    return Scroll("up" if "up" in tags else "down", amount)
+    return Scroll("up" if "up" in tags else "down", amount, panes[0] if panes else "")

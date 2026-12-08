@@ -15,6 +15,7 @@ from sayso.models import Choice
 
 QUESTION_TTL_S = 60.0
 OTHER_TTL_S = 120.0
+ASK_HINT = "Say a number, or “cancel”."
 CANCEL: Literal["cancel"] = "cancel"
 _NUMBERS = {
     word: index
@@ -91,5 +92,6 @@ def parse_answer(text: str, choices: Sequence[Choice]) -> int | Literal["cancel"
 
 
 def question_text(choices: Sequence[Choice], lead: str = "Which one?") -> str:
-    numbered = " · ".join(f"{number} {c.label}" for number, c in enumerate(choices, start=1))
-    return f"{lead} {numbered}. Say a number."
+    """One line each, so the overlay can show them as a list."""
+    numbered = "\n".join(f"{number}. {c.label}" for number, c in enumerate(choices, start=1))
+    return f"{lead}\n{numbered}\n{ASK_HINT}"

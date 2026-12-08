@@ -97,3 +97,10 @@ def test_a_pause_before_send_it_makes_it_an_instruction(
         assert result.status == "no_match"
     else:
         assert result.actions[0].args["text"] == typed  # never any commas that were not said
+
+
+def test_utf16_units_match_the_codec_without_loading_it() -> None:
+    from sayso.actions.keys import utf16_units
+
+    for text in ("hello", "café", "日本語", "👍🏽 ok", "", "a\u200db"):
+        assert utf16_units(text) == len(text.encode("utf-16-le")) // 2

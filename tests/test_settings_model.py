@@ -285,3 +285,14 @@ def test_the_app_list_says_which_apps_type_on_the_page(tmp_path: Path) -> None:
     apps = {app["bundle_id"]: app for app in made.state()["apps"]}
     assert apps[NOTES.bundle_id]["page"] is True
     assert apps[TERMINAL.bundle_id]["page"] is False
+
+
+def test_terminal_typing_and_code_phrases_are_switches_that_start_the_safe_way() -> None:
+    from sayso.storage.config import Config
+    from sayso.ui.settings_model import SWITCHES, _set
+
+    assert "allow_terminal_typing" in SWITCHES and "code_mode" in SWITCHES
+    assert Config().allow_terminal_typing is False and Config().code_mode is False
+    on = _set(Config(), {"key": "allow_terminal_typing", "value": True})
+    assert on.allow_terminal_typing is True
+    assert _set(on, {"key": "allow_terminal_typing", "value": False}).allow_terminal_typing is False

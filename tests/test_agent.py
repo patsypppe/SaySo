@@ -150,7 +150,7 @@ def test_cancel_while_waiting_for_the_model_returns_at_once() -> None:
 
 def test_long_final_message_is_shortened() -> None:
     outcome, _, _ = run(ScriptedModel(say("y" * 1000)))
-    assert len(outcome.message) <= 200
+    assert len(outcome.message) <= 400
 
 
 def test_tool_arguments_are_valid_json_in_the_helper() -> None:

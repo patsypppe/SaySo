@@ -12,6 +12,9 @@ from sayso.models import AppInfo
 from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
 from sayso.storage.history import HistoryStore, UsageMeter
+from sayso.storage.routines import RoutineStore
+from sayso.storage.snippets import SnippetStore
+from sayso.extras import Extras
 from sayso.storage.transcripts import TranscriptSink
 from sayso.voice.hotkey import HotkeySignal
 from sayso.voice.speak import Speaker
@@ -73,6 +76,9 @@ def make_rig(
     history: HistoryStore | None = None,
     meter: UsageMeter | None = None,
     speaker: Speaker | None = None,
+    routines: RoutineStore | None = None,
+    extras: "Extras | None" = None,
+    snippets: "SnippetStore | None" = None,
 ) -> Rig:
     clock = FakeClock()
     the_provider = provider or RecordingProvider()
@@ -111,6 +117,9 @@ def make_rig(
         history=history,
         meter=meter,
         speaker=speaker,
+        routines=routines,
+        extras=extras,
+        snippets=snippets,
         names=lambda: RouteContext((CHROME, NOTES, FINDER), the_config.aliases, the_config.sites),
     )
     return Rig(

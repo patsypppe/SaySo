@@ -51,7 +51,6 @@ def test_these_phrasings_are_understood(said: str, expected: Scroll) -> None:
     "said",
     [
         "scroll down to the pricing section",
-        "scroll down in the sidebar",
         "scroll the sidebar",
         "scroll to the comments",
         "scroll up and down",
@@ -72,7 +71,7 @@ def test_the_router_turns_scroll_phrases_into_actions() -> None:
     assert (plain.status, plain.actions[0].args) == ("matched", {"direction": "down"})
     edge = route("scroll fully down", context)
     assert edge.actions[0].args == {"direction": "down", "amount": "edge"}
-    assert route("scroll down in the sidebar", context).status == "no_match"
+    assert route("scroll the sidebar", context).status == "no_match"
 
 
 def run(backend: FakeBackend, direction: str, amount: str | None, config: Config | None = None) -> str:

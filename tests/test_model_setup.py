@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from sayso.model_setup import SetupError, build_model, import_env
+from sayso.model_setup import SetupError, build_model, build_services, import_env
 from sayso.storage.config import Config, load_config, save_config
 from sayso.storage.keys import ACCOUNT, SERVICE, KeyStore, KeyStoreError
 
@@ -114,3 +114,18 @@ def test_the_model_gets_the_configured_effort() -> None:
     config = Config(agent_base_url="https://x.org/v1", agent_model="m", agent_effort="high")
     model = build_model(config, KeyStore(keychain))
     assert model is not None and model.effort == "high"
+
+
+def test_whisper_uses_the_same_address_and_key_read_once() -> None:
+    keychain = FakeKeychain()
+    keychain.set_password(SERVICE, ACCOUNT, KEY)
+    reads: list[int] = []
+    store = KeyStore(keychain)
+    original = store.load
+    store.load = lambda: reads.append(1) or original()  # type: ignore[method-assign]
+    model, whisper = build_services(Config(agent_base_url="https://x.org/v1", agent_model="m"), store)
+    assert model is not None and whisper is not None and len(reads) == 1
+
+
+def test_no_model_service_means_no_whisper() -> None:
+    assert build_services(Config(), KeyStore(FakeKeychain(RuntimeError("not read")))) == (None, None)

@@ -49,6 +49,7 @@ TEXT_ROLES = ("AXTextField", "AXTextArea", "AXComboBox")
 PAGE_ROLES = ("AXSplitGroup", "AXScrollArea", "AXGroup", "AXLayoutArea", "AXWebArea", "AXUnknown")
 SECURE_SUBROLE = "AXSecureTextField"
 MAX_TYPED_CHARS = 2000
+MAX_PASTED_CHARS = 10_000  # several lines, such as code, go in as one paste
 LINE_BREAKS = ("\r\n", "\n", "\r", "\x0b", "\x0c", "\x85", "\u2028", "\u2029", "\t")
 JOINERS = frozenset("\u200c\u200d")  # part of emoji and normal spelling
 REMOVED_CATEGORIES = ("Cc", "Cf", "Cs")
@@ -60,36 +61,42 @@ def quit_block_reason(app: AppInfo) -> str | None:
     return None
 
 
-def keys_block_reason(front: AppInfo | None, intended_id: str | None) -> str | None:
+def keys_block_reason(
+    front: AppInfo | None, intended_id: str | None, *, terminal_ok: bool = False
+) -> str | None:
+    """`terminal_ok` is only ever true for words the owner spoke, with the Settings switch on."""
     if front is None or not intended_id:
         return "Could not tell which app is in front."
     if front.bundle_id != intended_id:
         return "The front app changed, so SaySo stopped."
-    if front.bundle_id in TERMINAL_IDS:
+    if front.bundle_id in TERMINAL_IDS and not terminal_ok:
         return f"SaySo does not type or press keys in {front.name}."
     return None
 
 
 def typing_block_reason(
-    front: AppInfo | None, intended_id: str | None, secure_input: bool
+    front: AppInfo | None, intended_id: str | None, secure_input: bool, *, terminal_ok: bool = False
 ) -> str | None:
     if secure_input:
         return "A password field is active. SaySo does not type there."
-    return keys_block_reason(front, intended_id)
+    return keys_block_reason(front, intended_id, terminal_ok=terminal_ok)
 
 
-def field_block_reason(field: FocusedField | None, *, page_ok: bool = False) -> str | None:
+def field_block_reason(
+    field: FocusedField | None, *, page_ok: bool = False, terminal_ok: bool = False
+) -> str | None:
     """Why typing into the focused element is refused, or None.
 
     `page_ok` is for apps the owner lists (Word, Pages): their page is a plain area to macOS,
-    so such an area is accepted, but never a button, menu or list.
+    so such an area is accepted, but never a button, menu or list. `terminal_ok` accepts the
+    terminal inside an app such as VS Code, never a password box.
     """
     if field is None:
         return "No text field has the cursor."
     if field.subrole == SECURE_SUBROLE:
         return "SaySo does not type into password fields."
     if is_terminal_field(field):
-        return "SaySo does not type into terminals."
+        return None if terminal_ok else "SaySo does not type into terminals."
     if page_ok and field.role in PAGE_ROLES:
         return None
     if field.role not in TEXT_ROLES or not field.settable:
@@ -172,6 +179,25 @@ def is_safe_base_url(url: str) -> bool:
     if not parts.hostname or parts.username is not None or parts.password is not None:
         return False
     return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOCAL_HOSTS)
+
+
+_OTHER_NEWLINES = ("\r\n", "\r", "\x0b", "\x0c", "\x85", "\u2028", "\u2029")
+
+
+def has_line_break(text: str) -> bool:
+    return any(mark in text for mark in ("\n", *_OTHER_NEWLINES))
+
+
+def sanitize_block(text: str) -> str:
+    """Several lines kept as they are: line breaks and tabs stay, other control characters go.
+    Only ever pasted, never typed as keys, so a line break cannot press Return."""
+    for mark in _OTHER_NEWLINES:
+        text = text.replace(mark, "\n")
+    kept = (
+        c for c in text
+        if c in "\n\t" or c in JOINERS or unicodedata.category(c) not in REMOVED_CATEGORIES
+    )
+    return "".join(kept)[:MAX_PASTED_CHARS]
 
 
 def sanitize_text(text: str) -> str:

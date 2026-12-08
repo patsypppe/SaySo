@@ -6,29 +6,35 @@ Anything else is "no_match", which will go to the AI agent in Milestone 3.
 
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from urllib.parse import urlsplit
 from typing import Literal
 
 from sayso.brain.apps import find_apps, normalize_name
-from sayso.brain.file_route import file_route
+from sayso.brain.file_commands import file_route as file_commands
+from sayso.brain.file_route import file_route as open_file_route
+from sayso.brain.places import Places
 from sayso.brain.files import FileSearch
 from sayso.brain.followups import followup
 from sayso.brain.scrolling import parse_scroll
 from sayso.brain.mail import MAIL_HOST, find_draft, find_fill
 from sayso.brain.fuzzy import Candidate, pick, rank
 from sayso.brain.memory import Turn
+from sayso.brain.everyday import parse_desktop, parse_media, parse_window, wants_earlier_copy
 from sayso.brain.literal import (
     NO_TERMINAL_REASON,
+    RUN_SEPARATELY_REASON,
     find_dictation,
     find_search,
     is_literal,
 )
 from sayso.models import Action, ActionName, AppInfo, Choice, RouteResult
-from sayso.safety import BROWSER_IDS, quit_block_reason
+from sayso.policy import is_editor
+from sayso.safety import BROWSER_IDS, TERMINAL_IDS, quit_block_reason
 from sayso.storage.config import Folder, Site
 from sayso.storage.lessons import Lesson
+from sayso.storage.routines import Routine, key_of
 
 NO_BROWSER_REASON = 'No browser to use. Say which one, such as "new tab in Chrome".'
 LAST_NUMBERED_TAB = 8
@@ -99,6 +105,14 @@ class RouteContext:
     files: FileSearch | None = None  # searches the saved folders, never anywhere else
     prefer: Callable[[], str] = lambda: ""  # the current project's name, for breaking ties
     running: tuple[str, ...] = ()  # names of the apps running now, for the assistant
+    routines: Mapping[str, Routine] = MappingProxyType({})  # by lower-case name
+    terminal_typing: bool = False  # the owner allows words they speak to be typed into a terminal
+    snippets: Mapping[str, str] = MappingProxyType({})  # saved text, by lower-case name
+    places: Places | None = None  # files and folders in the saved folders, for file commands
+    last_item: str = ""  # what the last file command acted on, for "move it to the trash"
+    file_undo: bool = False  # the last command changed a file, so "undo that" takes it back
+    # The folder of the project open in the code editor in front, read only when asked; "" if none.
+    project: Callable[[], str] = lambda: ""
 
 
 def _no_match() -> RouteResult:
@@ -114,14 +128,31 @@ def _app_args(app: AppInfo) -> dict[str, str]:
     return args if app.path is None else {**args, "path": app.path}
 
 
+def _where(app: AppInfo) -> str:
+    """The folder an app is in, short: "Applications", "~/Applications/Chrome Apps"."""
+    if not app.path:
+        return app.bundle_id
+    folder = app.path.rsplit("/", 1)[0]
+    home = folder.split("/", 3)
+    if len(home) > 3 and home[1] == "Users":
+        return "~/" + home[3]
+    return folder.lstrip("/") or app.bundle_id
+
+
+def _choice_label(app: AppInfo, offered: tuple[AppInfo, ...]) -> str:
+    """Just the name, unless another choice has the same name."""
+    twins = [other for other in offered if other.name.casefold() == app.name.casefold()]
+    return app.name if len(twins) < 2 else f"{app.name} (in {_where(app)})"
+
+
 def _several(
     spoken: str, name: ActionName | None = None, apps: tuple[AppInfo, ...] = ()
 ) -> RouteResult:
     """Offered as choices when opening or switching; quitting is never offered."""
-    offered = apps if name in (ActionName.OPEN_APP, ActionName.SWITCH_APP) else ()
+    offered = (apps if name in (ActionName.OPEN_APP, ActionName.SWITCH_APP) else ())[:MAX_CHOICES]
     choices = tuple(
-        Choice(f"{app.name} ({app.path or app.bundle_id})", Action(name, _app_args(app)))
-        for app in offered[:MAX_CHOICES]
+        Choice(_choice_label(app, offered), Action(name, _app_args(app)))
+        for app in offered
         if name is not None
     )
     return RouteResult(
@@ -140,12 +171,17 @@ def _literal(text: str, context: RouteContext, marked: str | None) -> RouteResul
     if found := find_dictation(text):
         if not found.whole:
             return None  # "... and type X": the assistant acts, but X is fixed by code
-        if found.terminal:
+        if found.terminal and not context.terminal_typing:
             return RouteResult("unsupported", reason=NO_TERMINAL_REASON)
+        if found.terminal and found.terminal_run:
+            return RouteResult("unsupported", reason=RUN_SEPARATELY_REASON)
         if found.send or found.place or found.instruction or _asks_after_a_pause(marked):
             return _no_match()
+        text = found.terminal_text if found.terminal else found.text
+        if not text.strip():
+            return _no_match()
         front = {} if context.front_app is None else _app_args(context.front_app)
-        return _matched(ActionName.TYPE_TEXT, {"text": found.text, **front})
+        return _matched(ActionName.TYPE_TEXT, {"text": text, "spoken": "1", **front})
     if query := find_search(text):
         return _matched(ActionName.SEARCH_GOOGLE, {"query": query})
     return None
@@ -350,7 +386,7 @@ def _folder_command(text: str, context: RouteContext) -> RouteResult | None:
 
 
 def _open_file(command: str, context: RouteContext) -> RouteResult | None:
-    return file_route(
+    return open_file_route(
         command, apps=context.apps, aliases=context.aliases, folders=context.folders,
         front_app=context.front_app, files=context.files, prefer=context.prefer(),
     )
@@ -372,6 +408,10 @@ def command_kind(text: str, context: RouteContext) -> Literal["fixed", "quit", "
     if command in _NEVER_APPS:
         return "none"
     if parse_scroll(command) is not None:
+        return "fixed"
+    if _everyday(command, context) is not None or _site_in_browser(command, context) is not None:
+        return "fixed"
+    if (routine := _routine(command, context)) is not None and routine.status == "matched":
         return "fixed"
     if found := _tab_phrase(command):
         browser = found["browser"]
@@ -398,6 +438,101 @@ def _mail(text: str, context: RouteContext) -> RouteResult | None:
     return None
 
 
+# Only these may come out of a routine: opening and switching, never quitting or typing.
+ROUTINE_ACTIONS = frozenset({
+    ActionName.OPEN_APP, ActionName.SWITCH_APP, ActionName.OPEN_SITE, ActionName.OPEN_FOLDER,
+})  # fmt: skip
+_ROUTINE_ASK = re.compile(
+    r"^(?:(?:run|start|launch|do|set up)\s+)?(?:(?:my|the)\s+)?(?P<name>.+)$"
+)
+
+
+def _routine(command: str, context: RouteContext) -> RouteResult | None:
+    """A saved routine by name: each step is routed like a spoken "open ..." and anything
+    that is not an opening is dropped, so a routine can never do more than open things."""
+    if not context.routines:
+        return None
+    found = context.routines.get(command)
+    if found is None and (asked := _ROUTINE_ASK.fullmatch(command)):
+        found = context.routines.get(asked["name"])
+    if found is None:
+        return None
+    inner = replace(context, routines=MappingProxyType({}))  # no routine starts a routine
+    actions: list[Action] = []
+    for step in found.steps:
+        result = route(step, inner, fuzzy=False)
+        if result.status == "matched" and all(a.name in ROUTINE_ACTIONS for a in result.actions):
+            actions += result.actions
+    skipped = len(found.steps) - len(actions)
+    if not actions:
+        return RouteResult("unsupported", reason=f'Nothing in "{found.name}" can be opened now.')
+    note = "" if not skipped else f"{skipped} step{'s' if skipped > 1 else ''} not found"
+    return RouteResult("matched", tuple(actions), note=note)
+
+
+_SNIPPET = re.compile(
+    r"(?:type|insert|paste|enter|put in) (?:my (?P<mine>.+?)|(?:the )?(?P<named>.+?) snippet)"
+)
+
+
+def _snippet(command: str, context: RouteContext) -> RouteResult | None:
+    """"type my address": saved text. Only "my NAME" or "the NAME snippet", so ordinary
+    dictation such as "type address line" is still typed as heard."""
+    if not context.snippets or (found := _SNIPPET.fullmatch(command)) is None:
+        return None
+    text = context.snippets.get(found["mine"] or found["named"])
+    if text is None:
+        return None
+    front = {} if context.front_app is None else _app_args(context.front_app)
+    return _matched(ActionName.TYPE_TEXT, {"text": text, **front})
+
+
+def _everyday(command: str, context: RouteContext) -> RouteResult | None:
+    """Windows, desktops, media keys and an earlier copy: whole phrases only."""
+    front = context.front_app
+    if (place := parse_window(command)) is not None and front is not None:
+        return _matched(ActionName.ARRANGE_WINDOW, {"place": place, **_app_args(front)})
+    if (direction := parse_desktop(command)) is not None:
+        return _matched(ActionName.SWITCH_DESKTOP, {"direction": direction})
+    if (key := parse_media(command)) is not None:
+        return _matched(ActionName.MEDIA_KEY, {"key": key})
+    if wants_earlier_copy(command) and front is not None:
+        return _matched(ActionName.PASTE_EARLIER, {"back": "1", **_app_args(front)})
+    return None
+
+
+def _site_in_browser(command: str, context: RouteContext) -> RouteResult | None:
+    """"open github in safari": a saved website in a browser that was named."""
+    found = _OPEN.fullmatch(command)
+    split = _IN_APP.fullmatch(found["what"]) if found else None
+    if split is None:
+        return None
+    site = _site(split["what"], context)
+    browsers = [a for a in find_apps(split["app"], context.apps, context.aliases) if a.bundle_id in BROWSER_IDS]
+    if not site.actions or len(browsers) != 1:
+        return None
+    browser = browsers[0]
+    args = {**site.actions[0].args, "bundle_id": browser.bundle_id, "app_name": browser.name}
+    args |= {} if browser.path is None else {"app_path": browser.path}
+    return _matched(ActionName.OPEN_SITE, args)
+
+
+_PRESS_RETURN = re.compile(
+    r"(?:press|hit|push) (?:the )?(?:enter|return)(?: key)?|(?:run|execute) (?:it|that|the command)"
+)
+
+
+def _press_return(command: str, context: RouteContext) -> RouteResult | None:
+    """"press enter" in a terminal, only when the owner allowed typing into terminals. In any
+    other app the words are left to the assistant, as before."""
+    front = context.front_app
+    if not context.terminal_typing or front is None or not _PRESS_RETURN.fullmatch(command):
+        return None
+    if front.bundle_id not in TERMINAL_IDS and not is_editor(front):
+        return None
+    return _matched(ActionName.PRESS_RETURN, _app_args(front))
+
+
 def _may_be_writing_mail(front: AppInfo | None) -> bool:
     """"subject to change" in Word is not a mail field: only a mail app or a browser may fill."""
     return front is not None and (front.bundle_id in BROWSER_IDS or front.bundle_id in MAIL_APP_IDS)
@@ -410,6 +545,8 @@ def route(
 
     With `fuzzy`, a name that was nearly heard right may open or switch, never quit.
     """
+    if (snippet := _snippet(_normalize(text), context)) is not None:
+        return snippet
     if literal := _literal(text, context, marked):
         return literal
     command = _normalize(text)
@@ -417,13 +554,25 @@ def route(
         return _no_match()
     if (scrolled := parse_scroll(command)) is not None:
         args = {"direction": scrolled.direction}
-        return _matched(ActionName.SCROLL, args | ({} if scrolled.amount == "page" else {"amount": scrolled.amount}))
+        args |= {} if scrolled.amount == "page" else {"amount": scrolled.amount}
+        args |= {"pane": scrolled.pane} if scrolled.pane else {}
+        return _matched(ActionName.SCROLL, args)
+    if (everyday := _everyday(command, context)) is not None:
+        return everyday
+    if (on_files := file_commands(text, command, context)) is not None:
+        return on_files
+    if (returned := _press_return(command, context)) is not None:
+        return returned
     if (key := followup(command, context.front_app, context.last)) and context.front_app:
         return _matched(key[0], {**_app_args(context.front_app), **key[1]})
+    if (routine := _routine(command, context)) is not None:
+        return routine
     if (mail := _mail(text, context)) is not None:
         return mail
     if (opened := _open_file(command, context)) is not None:
         return opened
+    if (in_browser := _site_in_browser(command, context)) is not None:
+        return in_browser
     return (
         _tab(command, context)
         or _folder_command(command, context)

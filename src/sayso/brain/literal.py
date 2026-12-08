@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from sayso.brain.mail import find_draft, find_fill
 
 NO_TERMINAL_REASON = "SaySo does not type into terminals, so nothing was typed."
+RUN_SEPARATELY_REASON = 'SaySo types the words only. Say them, then say "press enter" to run them.'
 
 LEADS: tuple[str, ...] = tuple(
     sorted(
@@ -102,6 +103,8 @@ class Dictation:
     terminal: bool = False  # the place is a terminal
     instruction: bool = False  # "type a new message ...": more than dictation
     before: str = ""  # the words said before "type"
+    terminal_text: str = ""  # what to type with "in the terminal" removed
+    terminal_run: bool = False  # the terminal clause also asked to run it
 
 
 def plain(text: str) -> str:
@@ -113,15 +116,27 @@ def wants_compose(text: str) -> bool:
     return _COMPOSE.match(text) is not None
 
 
+_RUN_WORDS = re.compile(r"\b(?:run|execute|press|hit|enter)\b", re.IGNORECASE)
+
+
 def _split(rest: str, *, whole: bool, before: str) -> Dictation:
-    terminal = IN_TERMINAL.search(rest) is not None
+    in_terminal = IN_TERMINAL.search(rest)
+    terminal = in_terminal is not None
+    terminal_text, terminal_run = "", False
+    if in_terminal is not None:
+        clause = in_terminal.group(0)
+        terminal_text = f"{rest[: in_terminal.start()]} {rest[in_terminal.end():]}".strip(" ,.")
+        terminal_run = _RUN_WORDS.search(clause) is not None
     instruction = _NEW_MESSAGE.search(rest) is not None
     text, send, place = rest.strip(), False, False
     if found := _SEND_CLAUSE.search(text):
         text, send = text[: found.start()].rstrip(" ,"), True
     if found := IN_NAMED_PLACE.search(text):
         text, place = text[: found.start()].rstrip(" ,"), True
-    return Dictation(text, whole, send, place, terminal, instruction or send, before.strip())
+    return Dictation(
+        text, whole, send, place, terminal, instruction or send, before.strip(),
+        terminal_text, terminal_run,
+    )
 
 
 def find_dictation(text: str) -> Dictation | None:

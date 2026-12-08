@@ -55,7 +55,9 @@ def is_editor(app: AppInfo) -> bool:
 
 def _runs_code(key: str, held: frozenset[str], app: AppInfo) -> bool:
     command, shift = "command" in held, "shift" in held
-    if key in ("f5", "f1"):
+    if key == "f5":
+        return "shift" not in held  # Shift-F5 stops a program
+    if key == "f1":
         return True
     if command and key == "p":  # the command palette and quick open can start tasks
         return True

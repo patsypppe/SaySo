@@ -8,8 +8,14 @@ from sayso.models import ActionName, AppInfo
 from sayso.safety import BROWSER_IDS
 
 _SEND = re.compile(r"(?:send|submit)(?: it| that| this)?|(?:press|hit) (?:enter|return)")
+_UNDO_ALL = re.compile(r"undo (?:everything|the whole thing|all (?:of )?that|all of it|what you did)")
+_DELETE_TYPED = re.compile(
+    r"(?:(?:delete|remove|erase|clear|undo) (?:what (?:you|i) (?:just )?(?:typed|wrote|dictated)|"
+    r"(?:the|that|this) (?:text|words)(?: (?:you|i) (?:just )?(?:typed|wrote|dictated))?)|"
+    r"undo the typing|take back (?:what you typed|the typing))"
+)
 _UNDO = re.compile(
-    r"undo(?: that| it| this| everything| the whole thing| all that| what you did)?"
+    r"undo(?: that| it| this)?"
     r"(?: (?P<count>\d+|once|twice|two|three|four|five)(?: times?)?)?"
 )
 _UNDO_UNDO = re.compile(r"(?:undo[ ,]*){2,5}")
@@ -33,7 +39,12 @@ _RELOAD = re.compile(r"(?:re)?load(?: the| this)?(?: page)?|refresh(?: the| this
 _REDO = re.compile(r"redo(?: that| it| this)?")
 _BACK = re.compile(r"(?:go )?back")
 _FORWARD = re.compile(r"(?:go )?forward")
-_SAVE = re.compile(r"save(?: it| that| this)?")
+# "save", "save it", "save the file", "save my changes", "save the test.py file": the front
+# document is saved, which is safe to do whichever file was named.
+_SAVE = re.compile(
+    r"save(?: it| that| this| (?:the|this|my|that) (?:file|document|doc|note|changes|work|page)"
+    r"| (?:the |this |my )?[\w.-]+(?: dot \w+)? file)?(?: now)?"
+)
 _NOTHING = (
     r"(?:never ?mind|cancel(?: (?:that|this|it))?|forget (?:it|that)|scratch that|"
     r"stop(?: (?:that|it))?|no don'?t)"
@@ -80,6 +91,12 @@ def followup(
     if _SEND.fullmatch(command):
         typed_here = last is not None and last.ok and last.typed and last.app_id == front.bundle_id
         return (ActionName.SEND, {}) if typed_here else None
+    if _UNDO_ALL.fullmatch(command):
+        many = last is not None and last.ok and last.edits > 1
+        return ActionName.UNDO, ({"times": str(last.edits)} if many and last else {})
+    if _DELETE_TYPED.fullmatch(command):
+        typed_here = last is not None and last.ok and last.typed_text and last.app_id == front.bundle_id
+        return (ActionName.DELETE_TYPED, {"text": last.typed_text}) if typed_here and last else None
     if (times := _undo_times(command)) is not None:
         return ActionName.UNDO, ({} if times == "1" else {"times": times})
     simple = (

@@ -59,8 +59,8 @@ class Config:
     speech_timeout_s: float = 2.0
     agent_model: str = "claude-haiku-5-5"
     agent_effort: str = "low"
-    agent_max_tool_calls: int = 15
-    agent_command_timeout_s: float = 60.0
+    agent_max_tool_calls: int = 30  # long tasks, such as working through an editor, need room
+    agent_command_timeout_s: float = 120.0  # 30 steps at a few seconds each fit in this
     agent_request_timeout_s: float = 15.0
     language: str = "en-US"
     aliases: Mapping[str, str] = field(
@@ -81,10 +81,16 @@ class Config:
     screen_reading: bool = True
     learn_corrections: bool = True  # "no, I meant X" teaches a name
     custom_speech_model: bool = False  # experiment: Apple's recogniser taught your phrases
+    whisper_speech: bool = False  # the finished command's audio goes to the model service's whisper
     speak_results: bool = False  # say a short sentence when a command is done
     keep_history: bool = True  # the owner's words, on this Mac, for the History page
     block_permanent_delete: bool = True
     block_code_run: bool = True
+    allow_terminal_typing: bool = False  # words the owner speaks may be typed into a terminal
+    code_mode: bool = False  # Code Mode on from the start; only the owner switches it on
+    clipboard_history: bool = True  # the last few copies, in memory only, for "paste the one before"
+    clock_timers: bool = False  # plain timers run the owner's "SaySo Timer" shortcut for Clock
+    reminders_app: bool = True  # "remind me to…" goes to the Reminders app
     saved_sites_only: bool = False
     overlay_position: str = "bottom"  # or "top"
     token_display: str = "menu_bar"  # "off", "menu_bar" or "menu_bar_and_panel"
@@ -245,6 +251,8 @@ def _folders(value: object) -> tuple[Folder, ...]:
     return folders
 
 
+# Settings older versions saved, dropped quietly: "code_mode_auto" turned Code Mode on by itself.
+RETIRED = frozenset({"code_mode_auto"})
 VALIDATORS: Mapping[str, Callable[[object], object]] = MappingProxyType(
     {
         "hotkey": _text,
@@ -274,10 +282,16 @@ VALIDATORS: Mapping[str, Callable[[object], object]] = MappingProxyType(
         "screen_reading": _flag,
         "keep_history": _flag,
         "custom_speech_model": _flag,
+        "whisper_speech": _flag,
         "speak_results": _flag,
         "learn_corrections": _flag,
         "block_permanent_delete": _flag,
         "block_code_run": _flag,
+        "allow_terminal_typing": _flag,
+        "code_mode": _flag,
+        "clipboard_history": _flag,
+        "clock_timers": _flag,
+        "reminders_app": _flag,
         "saved_sites_only": _flag,
         "overlay_position": _position,
         "token_display": _token_display,
@@ -342,7 +356,7 @@ def _parse(data: bytes) -> LoadResult:
             if item.name in LISTS_TO_SALVAGE:  # a damaged list keeps what can be read
                 values[item.name] = _readable_items(raw[item.name])
 
-    unknown = [key for key in raw if key not in VALIDATORS]
+    unknown = [key for key in raw if key not in VALIDATORS and key not in RETIRED]
     problems = []
     if ignored:
         problems.append(f"ignored invalid values for {', '.join(ignored)}; using defaults for them")

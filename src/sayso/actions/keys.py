@@ -124,3 +124,10 @@ def text_chunks(text: str) -> list[str]:
             piece, units = "", 0
         piece, units = piece + char, units + size
     return [*chunks, piece] if piece else chunks
+
+
+def utf16_units(text: str) -> int:
+    """How many UTF-16 units macOS counts in `text`: two for a character beyond U+FFFF.
+    Counted by hand, not with the "utf-16" codec, which Python loads from the app bundle the
+    first time it is used: if the bundle was rebuilt while SaySo was open, that load fails."""
+    return sum(2 if ord(char) > 0xFFFF else 1 for char in text)

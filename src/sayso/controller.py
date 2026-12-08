@@ -14,27 +14,34 @@ run through `actions`, which must run one job at a time.
 
 import secrets
 import threading
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Literal, Protocol
+from pathlib import Path
+from typing import Protocol
 
 from sayso.actions.executor import CancelToken, Executor
 from sayso.brain.agent import Agent
 from sayso.brain.clarify import Questions
+from sayso.brain.code_mode import CodeMode
 from sayso.brain.lessons import Corrections
-from sayso.brain.router import RouteContext
 from sayso.brain.memory import Memory
+from sayso.brain.router import RouteContext
 from sayso.clock import Clock
 from sayso.command import (
     NOTICE_ACTION_ERROR,
+    NOTICE_STALE_APP,
     CommandOutcome,
     CommandRunner,
     stopped_message,
 )
+from sayso.extras import Extras
 from sayso.storage.config import Config
 from sayso.storage.eventlog import EventLog
 from sayso.storage.history import HistoryStore, UsageMeter
 from sayso.storage.lessons import LessonStore
+from sayso.storage.routines import RoutineStore
+from sayso.storage.snippets import SnippetStore
 from sayso.storage.transcripts import TranscriptRecorder, TranscriptSink
 from sayso.ui_events import (
     CAPTURING,
@@ -77,6 +84,15 @@ class _Outcome:
     notice: str = ""
 
 
+def error_place(error: BaseException) -> tuple[str, str]:
+    """The error's type and SaySo's last line before it, such as "executor.552", for the log.
+    Never the message, which could hold the owner's words."""
+    frames = traceback.extract_tb(error.__traceback__)
+    ours = [frame for frame in frames if "sayso" in Path(frame.filename).parts] or frames
+    place = f"{Path(ours[-1].filename).stem}.{ours[-1].lineno}" if ours else "unknown"
+    return type(error).__name__.lower()[:40], place.lower()[:40]
+
+
 class Controller:
     def __init__(
         self,
@@ -100,6 +116,10 @@ class Controller:
         meter: UsageMeter | None = None,
         lessons: LessonStore | None = None,
         speaker: Speaker | None = None,
+        routines: RoutineStore | None = None,
+        extras: Extras | None = None,
+        snippets: SnippetStore | None = None,
+        code_mode: CodeMode | None = None,
     ) -> None:
         self._clock = clock
         self._judge = judge or NoJudge()
@@ -116,7 +136,8 @@ class Controller:
         self._records = TranscriptRecorder(transcripts)
         self._commands = CommandRunner(
             context, executor, log, agent, Memory(clock), history, meter, Questions(clock),
-            lessons, Corrections(clock),
+            lessons, Corrections(clock), routines, extras=extras, snippets=snippets,
+            code_mode=code_mode or CodeMode(),
         )
         self._actions = actions
         self._executor = executor
@@ -343,7 +364,7 @@ class Controller:
             outcome = _Outcome("timeout", notice=NOTICE_HEARD_NOTHING)
         except SpeechError:
             outcome = _Outcome("speech_error", notice=NOTICE_SPEECH_UNAVAILABLE)
-        except Exception:  # noqa: BLE001 - a thread boundary: never leave the controller stuck
+        except Exception:
             outcome = _Outcome("internal_error", notice=NOTICE_SPEECH_UNAVAILABLE)
         else:
             text = heard.text.strip()
@@ -424,9 +445,12 @@ class Controller:
                 since_release_ms=lambda: self._elapsed_ms(released_at),
                 thinking=lambda: self._thinking(request_id),
             )
-        except Exception:  # noqa: BLE001 - a thread boundary: never leave the controller stuck
-            self._log.log(request_id, "failed", reason="action_error")
-            outcome = CommandOutcome("notice", NOTICE_ACTION_ERROR)
+        except Exception as error:
+            kind, place = error_place(error)
+            self._log.log(request_id, "failed", reason="action_error", kind=kind, code=place)
+            # A part loaded late from a bundle that was replaced while SaySo was open.
+            stale = isinstance(error, ImportError)
+            outcome = CommandOutcome("notice", NOTICE_STALE_APP if stale else NOTICE_ACTION_ERROR)
         self._finish_command(request_id, outcome, self._words_to_say(outcome))
 
     def _words_to_say(self, outcome: CommandOutcome | None) -> str | None:

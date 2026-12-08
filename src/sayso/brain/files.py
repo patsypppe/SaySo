@@ -90,6 +90,12 @@ def _score(stem: str, ext: str, hit: FileHit) -> float:
     return similar * 0.9 if similar >= MIN_FUZZY else 0.0
 
 
+def file_score(spoken: str, hit: FileHit) -> float:
+    """How well the words name this file: 1.0 for exactly, 0 for not at all."""
+    stem, ext = spoken_file_name(spoken)
+    return _score(stem, ext, hit)
+
+
 def rank_files(spoken: str, hits: Sequence[FileHit], prefer: str = "") -> tuple[FileHit, ...]:
     """Best first. One when there is a clear winner; up to three when they are close."""
     stem, ext = spoken_file_name(spoken)

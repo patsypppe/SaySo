@@ -169,6 +169,17 @@ def test_unexpected_backend_error_returns_to_idle_with_notice(tmp_path: Path) ->
     assert SENTINEL not in rig.log_path.read_text(encoding="utf-8")
 
 
+def test_a_part_that_cannot_be_loaded_says_to_reopen_sayso(tmp_path: Path) -> None:
+    """A rebuild replaced the app while it was open: a late import fails (bad local file header)."""
+    from zipimport import ZipImportError
+
+    rig = say(tmp_path, "open notes", FakeBackend(errors={"activate": ZipImportError("bad local file header")}))
+    rig.actions.run_pending()
+    assert texts(rig, "notice") == ["SaySo was updated while it was open. Quit SaySo and open it again."]
+    logged = rig.log_path.read_text(encoding="utf-8")
+    assert '"kind": "zipimporterror"' in logged and '"code": "' in logged
+
+
 @pytest.mark.parametrize(
     "words",
     [f"type {SENTINEL}", f"search google for {SENTINEL}", f"open {SENTINEL}", SENTINEL],
